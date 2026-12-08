@@ -64,7 +64,7 @@ orchestrator that restarts unhealthy containers restarts it.
 | `POOLGATE_IMAGE` | Whole image reference; when set, it wins over `POOLGATE_VERSION` |
 | `POOLGATE_PUBLIC_URL` | Base of the device URLs handed to laptops (`POOLGATE_PUBLIC_URL` in the container) |
 | `POOLGATE_ADMIN_URL` | Address of the web UI as you open it, printed at start; nothing else uses it |
-| `POOLGATE_DATA` | Named volume (default `poolgate-data`) or host folder holding the database and `master.key` |
+| `POOLGATE_DATA` | The named volume `poolgate-data` (default) or a host folder, holding the database and `master.key`. Another volume name works only once it is declared under `volumes:` in the compose file |
 | `POOLGATE_USER` | `uid:gid` that can write `POOLGATE_DATA` (default `65532:65532`, the image's own user) |
 | `POOLGATE_MASTER_KEY_FILE` | Path, inside the container, of the master key when it is kept outside the data folder (below) |
 | `POOLGATE_BIND`, `POOLGATE_PORT` | Address both ports are published on (default `127.0.0.1`), and the device port (base file only) |
