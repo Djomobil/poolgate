@@ -1,0 +1,90 @@
+# poolgate reachable only from your tailnet (Tailscale's private WireGuard network).
+#
+# No port is published on the host. poolgate shares the network namespace of the tailscale
+# container and listens on its loopback only. Tailscale in userspace mode hands each tailnet
+# connection to 127.0.0.1:<port> of that namespace, so the listeners are reachable through the
+# tailnet and from nowhere else. Plain HTTP is acceptable here because WireGuard encrypts the
+# traffic between the laptop and the server. Which devices reach which port is decided by the
+# tailnet policy (see policy.hujson). Values come from .env; start from .env.example.
+name: poolgate
+
+services:
+  tailscale:
+    image: ${TAILSCALE_IMAGE:-tailscale/tailscale:v1.106}
+    container_name: poolgate-tailscale
+    hostname: ${TS_HOSTNAME:-poolgate}
+    restart: unless-stopped
+    environment:
+      TS_AUTHKEY: ${TS_AUTHKEY:?set TS_AUTHKEY in .env (an auth key tagged tag:poolgate)}
+      TS_HOSTNAME: ${TS_HOSTNAME:-poolgate}
+      TS_STATE_DIR: /var/lib/tailscale
+      # Log in only when the saved state is not already signed in, so a one-off auth key is
+      # used once and later restarts reuse the node.
+      TS_AUTH_ONCE: "true"
+      # Userspace networking needs no /dev/net/tun and no extra capability.
+      TS_USERSPACE: "true"
+      TS_ACCEPT_DNS: "false"
+    volumes:
+      - tailscale-state:/var/lib/tailscale
+    security_opt:
+      - no-new-privileges:true
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+  poolgate:
+    image: ${POOLGATE_IMAGE:-ghcr.io/djomobil/poolgate:${POOLGATE_VERSION:-latest}}
+    container_name: poolgate
+    restart: unless-stopped
+    network_mode: service:tailscale
+    depends_on:
+      - tailscale
+    user: ${POOLGATE_USER:-65532:65532}
+    read_only: true
+    tmpfs:
+      - /tmp:size=64m
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    mem_limit: 512m
+    stop_grace_period: 40s
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "5"
+    # Configured with variables, not with options of `serve`: the image's health check asks
+    # the address of POOLGATE_ADMIN_LISTEN. POOLGATE_DATA_DIR=/data comes from the image.
+    environment:
+      # The loopback of the shared namespace: Tailscale hands tailnet connections there, and
+      # nothing else reaches it.
+      POOLGATE_LISTEN: 127.0.0.1:8080
+      POOLGATE_ADMIN_LISTEN: 127.0.0.1:8081
+      POOLGATE_PUBLIC_URL: ${POOLGATE_PUBLIC_URL:?set POOLGATE_PUBLIC_URL in .env (http://<name>.<tailnet>.ts.net:8080)}
+      # No POOLGATE_TRUSTED_PROXIES: in userspace mode Tailscale opens a plain TCP connection
+      # from 127.0.0.1 for each tailnet client and adds no X-Forwarded-For header, so there is
+      # no proxy to trust. Every tailnet device therefore counts as the one address 127.0.0.1
+      # (see deploy/README.md). Trusting 127.0.0.1 would let any tailnet device choose the
+      # address poolgate sees with a header of its own.
+      #
+      # A name without a value is passed on only when .env (or the shell) sets it; otherwise
+      # the container does not have it and poolgate uses its default.
+      POOLGATE_ADMIN_URL:
+      POOLGATE_MASTER_KEY_FILE:
+      POOLGATE_MAX_CONNECTIONS:
+      POOLGATE_CONNECTIONS_PER_SOURCE:
+      POOLGATE_KEY_IN_FLIGHT:
+      POOLGATE_AUTH_FAILURES:
+      POOLGATE_AUTH_LOCKOUT_SECS:
+    volumes:
+      - ${POOLGATE_DATA:-poolgate-data}:/data
+      # With POOLGATE_MASTER_KEY_FILE=/key/master.key in .env, mount the folder that holds the
+      # key (writable by POOLGATE_USER on a first start, when poolgate creates the key there):
+      # - /srv/poolgate/key:/key
+
+volumes:
+  poolgate-data:
+  tailscale-state:

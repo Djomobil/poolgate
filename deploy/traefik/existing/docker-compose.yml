@@ -1,0 +1,73 @@
+# poolgate alone, for a host where Traefik already runs in Docker. Traefik reaches poolgate
+# over a Docker network the two share; poolgate.yml (in this folder) is the route to give
+# Traefik's file provider. No port of poolgate is published except the admin port, on the
+# server's loopback address, for an SSH tunnel (ssh -N -L 8081:127.0.0.1:8081 <server>).
+#
+# The shared network must have a subnet of its own and Traefik a fixed address in it, which
+# poolgate trusts: see "Behind a Traefik you already run" in deploy/README.md.
+# Values come from .env; start from .env.example.
+name: poolgate
+
+services:
+  poolgate:
+    image: ${POOLGATE_IMAGE:-ghcr.io/djomobil/poolgate:${POOLGATE_VERSION:-latest}}
+    container_name: poolgate
+    restart: unless-stopped
+    user: ${POOLGATE_USER:-65532:65532}
+    read_only: true
+    tmpfs:
+      - /tmp:size=64m
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    mem_limit: 512m
+    stop_grace_period: 40s
+    networks:
+      # The network shared with Traefik. poolgate takes an address from its ip_range, away
+      # from Traefik's fixed one.
+      - edge
+    ports:
+      # The admin port, on the server's loopback address only. The device port is not
+      # published: only Traefik reaches it. Do not change this address.
+      - "127.0.0.1:${POOLGATE_ADMIN_PORT:-8081}:8081"
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "5"
+    # The image sets POOLGATE_LISTEN=0.0.0.0:8080, POOLGATE_ADMIN_LISTEN=0.0.0.0:8081 and
+    # POOLGATE_DATA_DIR=/data, and its health check asks the port of POOLGATE_ADMIN_LISTEN.
+    # Configure the server with variables, not with options of `serve`.
+    environment:
+      POOLGATE_PUBLIC_URL: ${POOLGATE_PUBLIC_URL:?set POOLGATE_PUBLIC_URL in .env (for example https://gateway.example.org)}
+      POOLGATE_ADMIN_URL: ${POOLGATE_ADMIN_URL:-http://127.0.0.1:${POOLGATE_ADMIN_PORT:-8081}}
+      # Traefik's fixed address on the shared network. Without it, poolgate takes Traefik for
+      # the client of every request: all laptops then share one address, so ten wrong keys
+      # from anyone lock every laptop out, and the limits per address count everybody
+      # together. Trust that one address, never the whole network: any other container on
+      # it could then choose the address poolgate sees.
+      POOLGATE_TRUSTED_PROXIES: ${POOLGATE_TRUSTED_PROXIES:?set POOLGATE_TRUSTED_PROXIES in .env to Traefik's fixed address on the shared network}
+      # A name without a value is passed on only when .env (or the shell) sets it; otherwise
+      # the container does not have it and poolgate uses its default.
+      POOLGATE_MASTER_KEY_FILE:
+      POOLGATE_MAX_CONNECTIONS:
+      POOLGATE_CONNECTIONS_PER_SOURCE:
+      POOLGATE_KEY_IN_FLIGHT:
+      POOLGATE_AUTH_FAILURES:
+      POOLGATE_AUTH_LOCKOUT_SECS:
+    volumes:
+      - ${POOLGATE_DATA:-poolgate-data}:/data
+      # With POOLGATE_MASTER_KEY_FILE=/key/master.key in .env, mount the folder that holds the
+      # key (writable by POOLGATE_USER on a first start, when poolgate creates the key there):
+      # - /srv/poolgate/key:/key
+
+networks:
+  edge:
+    # Created outside this file, with its subnet; Compose cannot set the subnet of a network
+    # it does not create.
+    external: true
+    name: ${TRAEFIK_NETWORK:-poolgate-edge}
+
+volumes:
+  poolgate-data:

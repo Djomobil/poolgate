@@ -1,0 +1,62 @@
+# Dependency policy checked by `cargo deny check` (the "deny" job in
+# .github/workflows/ci.yml): licences, security advisories, banned crates and
+# crate sources.
+
+[graph]
+# Only dependencies that can be compiled for these targets are checked: the
+# five release targets plus the Linux targets used by CI and the container
+# image. Crates for other platforms (wasm, UEFI, Android) are left out.
+targets = [
+    "x86_64-pc-windows-msvc",
+    "x86_64-unknown-linux-musl",
+    "aarch64-unknown-linux-musl",
+    "aarch64-apple-darwin",
+    "x86_64-apple-darwin",
+    "x86_64-unknown-linux-gnu",
+    "aarch64-unknown-linux-gnu",
+]
+# Includes the poolgate/mock feature, so the test and development dependencies are
+# held to the same policy as the release build.
+all-features = true
+
+[advisories]
+# Vulnerability advisories always fail the check. Yanked crates fail too.
+# Unmaintained and unsound advisories fail when they concern a direct
+# dependency of a workspace crate, which the project can replace.
+yanked = "deny"
+unmaintained = "workspace"
+unsound = "workspace"
+ignore = []
+
+[licenses]
+# Permissive licences compatible with "MIT OR Apache-2.0". Anything else (GPL,
+# LGPL-only, AGPL, MPL, SSPL, unknown or missing) fails the check until it is
+# reviewed and added here. This list must stay identical to `accepted` in
+# about.toml: the release workflow's cargo-about step fails on any licence
+# missing there, after the pull request has passed this check. Crates under
+# Unlicense or Apache-2.0 WITH LLVM-exception offer MIT as an alternative and
+# pass through it.
+allow = [
+    "MIT",
+    "Apache-2.0",
+    "ISC",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "Zlib",
+    "Unicode-3.0",
+    "BSL-1.0",
+    "CDLA-Permissive-2.0",
+]
+confidence-threshold = 0.93
+
+[bans]
+multiple-versions = "warn"
+# Workspace crates depend on each other by path, without a version.
+wildcards = "allow"
+highlight = "all"
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]
+allow-git = []

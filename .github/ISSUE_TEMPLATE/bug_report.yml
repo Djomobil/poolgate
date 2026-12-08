@@ -1,0 +1,89 @@
+name: Bug report
+description: Something does not work as documented.
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for taking the time to report a problem.
+
+        **Never paste a device URL, a device key, an admin token, an API key, a password or the contents of `master.key`.** A device URL contains its key (`/d/<key>`), so anyone who sees it can use your accounts. Replace these values with placeholders such as `http://192.168.1.10:8080/d/<redacted>` in the text, logs and configuration below.
+
+        A security vulnerability must not be reported here: use [private vulnerability reporting](https://github.com/Djomobil/poolgate/security/advisories/new) instead.
+  - type: input
+    id: version
+    attributes:
+      label: poolgate version
+      description: The output of `poolgate --version`, or the container image tag you run.
+      placeholder: poolgate 0.1.0
+    validations:
+      required: true
+  - type: dropdown
+    id: side
+    attributes:
+      label: Where does it happen?
+      description: The server is `poolgate serve` and its web UI; the laptop side is the commands run on each computer, such as `poolgate setup`, `poolgate doctor`, `poolgate claude` or `poolgate codex`.
+      options:
+        - Server
+        - Laptop commands
+        - Both
+        - Not sure
+    validations:
+      required: true
+  - type: dropdown
+    id: system
+    attributes:
+      label: System
+      description: The system where the problem happens. Select all that apply.
+      multiple: true
+      options:
+        - Linux, release binary
+        - Linux, container image
+        - Windows
+        - macOS, Apple silicon
+        - macOS, Intel
+        - Other
+    validations:
+      required: true
+  - type: input
+    id: system-details
+    attributes:
+      label: System details
+      description: Version of the system, architecture, and how the server is run.
+      placeholder: Windows 11 24H2 laptop; server in Docker 27 on Ubuntu 24.04 arm64
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened
+      description: What you did and what you saw, including any error message.
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: What you expected
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. Run `poolgate setup --url "http://192.168.1.10:8080/d/<redacted>"`
+        2. Run `poolgate doctor`
+        3. ...
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs
+      description: Relevant log lines from the server or the command. Remove every URL with a key, every token and every password before pasting.
+      render: text
+  - type: checkboxes
+    id: redacted
+    attributes:
+      label: Before submitting
+      options:
+        - label: I removed every device URL, key, token and password from this report.
+          required: true

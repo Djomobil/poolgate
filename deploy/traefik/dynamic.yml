@@ -1,0 +1,56 @@
+# Routes of Traefik in front of poolgate (file provider, read at start and whenever this file
+# changes). Traefik fills in {{ env "POOLGATE_DOMAIN" }} from its own environment.
+#
+# One router only: the device paths of the device host. A request for any other host or path
+# matches no router, and Traefik answers it with 404 itself: key requests (/enroll), the
+# health check and the admin listener are never reachable through Traefik.
+http:
+  routers:
+    poolgate-devices:
+      entryPoints:
+        - websecure
+      rule: 'Host(`{{ env "POOLGATE_DOMAIN" }}`) && PathPrefix(`/d/`)'
+      service: poolgate-devices
+      middlewares:
+        - poolgate-rate
+        - poolgate-in-flight
+      tls:
+        certResolver: le
+
+  middlewares:
+    # Per client address (an IPv6 address counts by its /64, as poolgate counts it): 10
+    # requests a second on average, with bursts of up to 100, then 429. ipStrategy without
+    # depth takes the address of the connection, never a header the client can write.
+    poolgate-rate:
+      rateLimit:
+        average: 10
+        period: 1s
+        burst: 100
+        sourceCriterion:
+          ipStrategy:
+            ipv6Subnet: 64
+    # At most 256 requests whose answer is not over yet per client address (the default of
+    # poolgate's own bound on connections per address), then 429. Without a sourceCriterion this
+    # middleware would count per host name, one counter for everybody.
+    poolgate-in-flight:
+      inFlightReq:
+        amount: 256
+        sourceCriterion:
+          ipStrategy:
+            ipv6Subnet: 64
+    # No buffering middleware: request bodies and answers are streamed as they come.
+
+  services:
+    poolgate-devices:
+      loadBalancer:
+        servers:
+          - url: "http://poolgate:8080"
+        serversTransport: poolgate
+
+  serversTransports:
+    poolgate:
+      forwardingTimeouts:
+        # No limit on the wait for poolgate's first answer bytes: it may wait for an upstream
+        # or move a request to another account.
+        responseHeaderTimeout: 0s
+        dialTimeout: 30s

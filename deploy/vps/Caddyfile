@@ -1,0 +1,65 @@
+# Caddy in front of poolgate on a public server: HTTPS on port 443 for the device listener
+# only. The admin listener is not proxied at all. Written for Caddy 2.11; check it with
+#   docker compose run --rm caddy caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile
+{
+	# Port 80 is not published, so no plain-HTTP request can ever carry a device key, and there
+	# is nothing to redirect. Certificates come through the TLS-ALPN challenge on port 443.
+	auto_https disable_redirects
+	cert_issuer acme {
+		email {$ACME_EMAIL}
+		disable_http_challenge
+	}
+
+	servers {
+		timeouts {
+			read_header 30s
+			# poolgate itself gives a client 10 minutes to send a request body.
+			read_body 10m
+			idle 5m
+			# No `write` timeout: an answer can stream for a long time.
+		}
+	}
+
+	# Caddy's own log lines (errors, for instance) carry the request URI and headers. The URI of
+	# a device request holds the device key, and its headers may hold the client's own
+	# credentials (X-Api-Key, for one): replace the key and drop the headers before anything is
+	# written.
+	log default {
+		output stderr
+		format filter {
+			fields {
+				request>uri regexp "^/d/[^/?]+" "/d/REDACTED"
+				request>headers delete
+			}
+			wrap json
+		}
+	}
+}
+
+{$POOLGATE_DOMAIN} {
+	# There is deliberately no `log` directive here: an access log would record every device key.
+
+	header {
+		Strict-Transport-Security "max-age=31536000"
+		-Server
+	}
+
+	@device path /d/*
+	handle @device {
+		# poolgate accepts request bodies up to 64 MiB.
+		request_body {
+			max_size 64MiB
+		}
+		# poolgate sends its answers without Content-Length (streams are text/event-stream), and
+		# Caddy flushes such answers to the client after every write, so nothing is buffered.
+		# `flush_interval -1` is left out on purpose: it would keep the request to poolgate
+		# running after the laptop has gone away. The http transport has no response-header or
+		# read timeout by default, so a slow first answer or a long stream is never cut.
+		reverse_proxy poolgate:8080
+	}
+
+	# Key requests (/enroll) and every other path stay unreachable from the internet.
+	handle {
+		respond 404
+	}
+}

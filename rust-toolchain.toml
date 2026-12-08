@@ -1,0 +1,6 @@
+# The Rust toolchain of every build and check: rustup installs it on first use, and CI reads
+# this file. Raise it together with rust-version in Cargo.toml.
+[toolchain]
+channel = "1.99.1"
+components = ["rustfmt", "clippy"]
+profile = "minimal"

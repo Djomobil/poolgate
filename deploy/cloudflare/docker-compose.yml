@@ -1,0 +1,97 @@
+# poolgate behind a Cloudflare Tunnel, for a server that cannot accept inbound connections.
+#
+# cloudflared dials out to Cloudflare; no port is opened on the router. Cloudflare terminates
+# TLS at its edge, so Cloudflare can read every request that passes through the tunnel:
+# device keys, prompts and answers. Read deploy/README.md before choosing this.
+# The tunnel route (configured in the Cloudflare dashboard) must send only paths matching ^/d/
+# to http://poolgate:8080. The admin port is published on this host only.
+# Values come from .env; start from .env.example.
+name: poolgate
+
+services:
+  cloudflared:
+    image: ${CLOUDFLARED_IMAGE:-cloudflare/cloudflared:2026.12.0}
+    container_name: poolgate-cloudflared
+    restart: unless-stopped
+    command: ["tunnel", "--no-autoupdate", "run"]
+    environment:
+      TUNNEL_TOKEN: ${CLOUDFLARE_TUNNEL_TOKEN:?set CLOUDFLARE_TUNNEL_TOKEN in .env (the token of your tunnel)}
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    mem_limit: 256m
+    networks:
+      edge:
+        # Fixed: poolgate trusts the X-Forwarded-For header of this one address.
+        ipv4_address: ${EDGE_NET:-172.29.55}.2
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+  poolgate:
+    image: ${POOLGATE_IMAGE:-ghcr.io/djomobil/poolgate:${POOLGATE_VERSION:-latest}}
+    container_name: poolgate
+    restart: unless-stopped
+    user: ${POOLGATE_USER:-65532:65532}
+    read_only: true
+    tmpfs:
+      - /tmp:size=64m
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    mem_limit: 512m
+    stop_grace_period: 40s
+    networks:
+      edge:
+        # Fixed as well, so that no container started first can take cloudflared's address.
+        ipv4_address: ${EDGE_NET:-172.29.55}.3
+    ports:
+      # The admin port only. The device port is not published: cloudflared reaches it over the
+      # edge network. Never route the admin port through the tunnel.
+      - "${POOLGATE_ADMIN_BIND:-127.0.0.1}:${POOLGATE_ADMIN_PORT:-8081}:8081"
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "5"
+    # The image sets POOLGATE_LISTEN=0.0.0.0:8080, POOLGATE_ADMIN_LISTEN=0.0.0.0:8081 and
+    # POOLGATE_DATA_DIR=/data, and its health check asks the port of POOLGATE_ADMIN_LISTEN.
+    # Configure the server with variables, not with options of `serve`.
+    environment:
+      POOLGATE_PUBLIC_URL: ${POOLGATE_PUBLIC_URL:-https://${POOLGATE_DOMAIN:?set POOLGATE_DOMAIN in .env (for example gateway.example.org)}}
+      POOLGATE_ADMIN_URL: ${POOLGATE_ADMIN_URL:-http://${POOLGATE_ADMIN_BIND:-127.0.0.1}:${POOLGATE_ADMIN_PORT:-8081}}
+      # cloudflared's address on the edge network. Cloudflare puts the laptop's address at the
+      # end of X-Forwarded-For, and cloudflared passes the header on. Without this line,
+      # poolgate takes cloudflared for the client of every request: all laptops then share one
+      # address, so ten wrong keys from anyone lock every laptop out, and the limits per
+      # address count everybody together.
+      POOLGATE_TRUSTED_PROXIES: ${EDGE_NET:-172.29.55}.2
+      # A name without a value is passed on only when .env (or the shell) sets it; otherwise
+      # the container does not have it and poolgate uses its default.
+      POOLGATE_MASTER_KEY_FILE:
+      POOLGATE_MAX_CONNECTIONS:
+      POOLGATE_CONNECTIONS_PER_SOURCE:
+      POOLGATE_KEY_IN_FLIGHT:
+      POOLGATE_AUTH_FAILURES:
+      POOLGATE_AUTH_LOCKOUT_SECS:
+    volumes:
+      - ${POOLGATE_DATA:-poolgate-data}:/data
+      # With POOLGATE_MASTER_KEY_FILE=/key/master.key in .env, mount the folder that holds the
+      # key (writable by POOLGATE_USER on a first start, when poolgate creates the key there):
+      # - /srv/poolgate/key:/key
+
+networks:
+  edge:
+    # A fixed subnet gives cloudflared a fixed address. If `docker compose up` reports that the
+    # pool overlaps with another one, choose another EDGE_NET in .env.
+    ipam:
+      config:
+        - subnet: ${EDGE_NET:-172.29.55}.0/24
+
+volumes:
+  poolgate-data:

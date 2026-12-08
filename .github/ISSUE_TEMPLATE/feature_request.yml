@@ -1,0 +1,42 @@
+name: Feature request
+description: Suggest a new feature or a change in behaviour.
+labels: [enhancement]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for the suggestion. Please search the existing issues first, in case it has already been proposed.
+
+        Do not paste a device URL, a key, a token or a password in this form.
+  - type: textarea
+    id: problem
+    attributes:
+      label: The problem
+      description: What you are trying to do, and what makes it hard or impossible today.
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: The proposed solution
+      description: How poolgate could behave instead. Commands, options or screens are welcome.
+    validations:
+      required: true
+  - type: dropdown
+    id: side
+    attributes:
+      label: Which part would change?
+      options:
+        - Server
+        - Web UI
+        - Laptop commands
+        - Packaging or installation
+        - Documentation
+        - Not sure
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives considered
+      description: Other ways to reach the same goal, including workarounds you use today.

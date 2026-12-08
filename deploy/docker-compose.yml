@@ -1,0 +1,63 @@
+# poolgate on one host, for a home network or a private VPN.
+#
+# poolgate speaks plain HTTP: publish its ports on loopback, a LAN address or a VPN address
+# only, never on a public address. For anything reachable from the internet, use one of the
+# recipes at https://github.com/Djomobil/poolgate/tree/main/deploy. Values come from a .env
+# file next to this one; start from .env.example (published with each release as
+# env.example).
+name: poolgate
+
+services:
+  poolgate:
+    # POOLGATE_IMAGE, when set, is the whole image reference and wins over POOLGATE_VERSION.
+    image: ${POOLGATE_IMAGE:-ghcr.io/djomobil/poolgate:${POOLGATE_VERSION:-latest}}
+    container_name: poolgate
+    restart: unless-stopped
+    # Must be able to write POOLGATE_DATA. 65532 is the image's own user and fits a named volume;
+    # for a host folder use the uid:gid that owns it.
+    user: ${POOLGATE_USER:-65532:65532}
+    read_only: true
+    # SQLite may need temporary files; the root filesystem is read-only.
+    tmpfs:
+      - /tmp:size=64m
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    mem_limit: 512m
+    # Lets streamed answers finish before the container is stopped.
+    stop_grace_period: 40s
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "5"
+    # The image sets POOLGATE_LISTEN=0.0.0.0:8080, POOLGATE_ADMIN_LISTEN=0.0.0.0:8081 and
+    # POOLGATE_DATA_DIR=/data, and its health check asks the port of POOLGATE_ADMIN_LISTEN.
+    # Configure the server with variables, not with options of `serve`.
+    environment:
+      POOLGATE_PUBLIC_URL: ${POOLGATE_PUBLIC_URL:-http://127.0.0.1:8080}
+      # A name without a value is passed on only when .env (or the shell) sets it; otherwise
+      # the container does not have it and poolgate uses its default.
+      POOLGATE_ADMIN_URL:
+      POOLGATE_MASTER_KEY_FILE:
+      POOLGATE_MAX_CONNECTIONS:
+      POOLGATE_CONNECTIONS_PER_SOURCE:
+      POOLGATE_KEY_IN_FLIGHT:
+      POOLGATE_AUTH_FAILURES:
+      POOLGATE_AUTH_LOCKOUT_SECS:
+    ports:
+      # Device port: what laptops connect to.
+      - "${POOLGATE_BIND:-127.0.0.1}:${POOLGATE_PORT:-8080}:8080"
+      # Admin port (web UI and admin API): published on POOLGATE_BIND like the device port,
+      # unless POOLGATE_ADMIN_BIND gives it an address of its own (for example 127.0.0.1, to
+      # keep the web UI off the LAN while laptops use the device port).
+      - "${POOLGATE_ADMIN_BIND:-${POOLGATE_BIND:-127.0.0.1}}:${POOLGATE_ADMIN_PORT:-8081}:8081"
+    volumes:
+      - ${POOLGATE_DATA:-poolgate-data}:/data
+      # With POOLGATE_MASTER_KEY_FILE=/key/master.key in .env, mount the folder that holds the
+      # key (writable by POOLGATE_USER on a first start, when poolgate creates the key there):
+      # - /srv/poolgate/key:/key
+
+volumes:
+  poolgate-data:

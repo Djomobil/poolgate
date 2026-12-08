@@ -1,0 +1,39 @@
+# Weekly dependency updates for the Rust crates and the GitHub Actions.
+# Minor and patch updates of each ecosystem arrive grouped in one pull request;
+# major updates arrive one by one. The commit messages, and therefore the pull
+# request titles, are Conventional Commits that pass the pr-title check:
+# "fix(deps): ..." for crates that end up in the binary, "build(deps-dev): ..."
+# for dev-dependencies and "ci(deps): ..." for actions. A crate update changes
+# the shipped binary (it may carry a security fix), so it is a "fix", which
+# release-please turns into a patch release; dev-dependencies and actions do
+# not reach users and do not trigger a release.
+version: 2
+updates:
+  - package-ecosystem: cargo
+    directory: /
+    schedule:
+      interval: weekly
+      day: monday
+    open-pull-requests-limit: 5
+    commit-message:
+      prefix: fix
+      prefix-development: build
+      include: scope
+    groups:
+      cargo-minor-patch:
+        patterns: ["*"]
+        update-types: [minor, patch]
+
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+      day: monday
+    open-pull-requests-limit: 5
+    commit-message:
+      prefix: ci
+      include: scope
+    groups:
+      actions-minor-patch:
+        patterns: ["*"]
+        update-types: [minor, patch]

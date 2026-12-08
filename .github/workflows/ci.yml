@@ -1,0 +1,237 @@
+# Continuous integration for every pull request and every push to main:
+# formatting, clippy with warnings denied, tests on Linux, Windows and macOS,
+# and the dependency licence, advisory and source policy in deny.toml. The
+# release pull request also builds the five release binaries.
+#
+# Each required job has a fixed `name:`. Those names are the status checks that
+# .github/rulesets/main.json requires before a pull request can merge, so a
+# renamed job must be renamed there too. No required job and no trigger is
+# filtered by path or condition: a required check that never runs blocks the
+# merge. The one conditional job, release-build, is not required.
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+# A new push to a pull request cancels the run it supersedes. Runs on main are
+# never cancelled, so each merged commit gets a complete result and a saved cache.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  CARGO_TERM_COLOR: always
+  RUST_BACKTRACE: short
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  fmt:
+    name: fmt
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install Rust
+        run: |
+          # rust-toolchain.toml names the version, its components and its profile.
+          rustup toolchain install --no-self-update
+      - name: Check formatting
+        run: cargo fmt --all --check
+
+  clippy:
+    name: clippy
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install Rust
+        run: |
+          # rust-toolchain.toml names the version, its components and its profile.
+          rustup toolchain install --no-self-update
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      # --locked also fails when Cargo.lock is out of date with the manifests.
+      - name: Clippy (default features)
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - name: Clippy (feature poolgate/mock)
+        run: cargo clippy --workspace --all-targets --locked --features poolgate/mock -- -D warnings
+
+  test-linux:
+    name: test-linux
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install Rust
+        run: |
+          # rust-toolchain.toml names the version, its components and its profile.
+          rustup toolchain install --no-self-update
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: Test (default features)
+        run: cargo test --workspace --locked
+      - name: Test (feature poolgate/mock)
+        run: cargo test --workspace --locked --features poolgate/mock
+
+  # The Windows and macOS jobs also run clippy, because part of the code is
+  # compiled only for Windows or only for Unix and the clippy job runs on Linux.
+  test-windows:
+    name: test-windows
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install Rust
+        run: |
+          # rust-toolchain.toml names the version, its components and its profile.
+          rustup toolchain install --no-self-update
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: Clippy (default features)
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - name: Test (default features)
+        run: cargo test --workspace --locked
+
+  test-macos:
+    name: test-macos
+    runs-on: macos-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install Rust
+        run: |
+          # rust-toolchain.toml names the version, its components and its profile.
+          rustup toolchain install --no-self-update
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: Clippy (default features)
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - name: Test (default features)
+        run: cargo test --workspace --locked
+
+  # Licences, security advisories, banned crates and crate sources, as set in
+  # deny.toml. The advisory database changes every day, so a new advisory can
+  # turn this check red on a pull request that did not touch dependencies.
+  deny:
+    name: deny
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install Rust
+        run: |
+          # rust-toolchain.toml names the version, its components and its profile.
+          rustup toolchain install --no-self-update
+      # fallback: none makes a missing prebuilt binary fail the step instead of
+      # compiling cargo-deny from source.
+      - uses: taiki-e/install-action@ba5e746c23a7afe3397118297613968c6e2d46e6 # v2.90.16
+        with:
+          tool: cargo-deny@0.22.3
+          fallback: none
+      - name: cargo deny check
+        run: cargo deny --locked check
+
+  # The release binaries, built exactly as .github/workflows/release.yml builds them
+  # (release profile, musl and static C runtime, same runners and environment), so that a
+  # target that no longer compiles shows up on the release pull request, before any tag
+  # exists. It runs only on the release pull request, whose branch release-please names
+  # release-please--..., because five release builds per pull request cost too much. It is
+  # not a required check, so being skipped on other pull requests blocks nothing; keep its
+  # name different from the required ones.
+  release-build:
+    name: release-build ${{ matrix.target }}
+    if: github.event_name == 'pull_request' && startsWith(github.head_ref, 'release-please--')
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: x86_64-pc-windows-msvc
+            runner: windows-2025
+          - target: x86_64-unknown-linux-musl
+            runner: ubuntu-24.04
+          - target: aarch64-unknown-linux-musl
+            runner: ubuntu-24.04-arm
+          - target: aarch64-apple-darwin
+            runner: macos-15
+            macos_min: "11.0"
+          - target: x86_64-apple-darwin
+            runner: macos-15-intel
+            macos_min: "10.15"
+    env:
+      TARGET: ${{ matrix.target }}
+      CC_x86_64_unknown_linux_musl: musl-gcc
+      CC_aarch64_unknown_linux_musl: musl-gcc
+      CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS: -C target-feature=+crt-static
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install Rust
+        run: |
+          # rust-toolchain.toml names the version, its components and its profile.
+          rustup toolchain install --no-self-update
+          rustup target add "$TARGET"
+      - name: musl C compiler
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends musl-tools
+      - name: Oldest macOS supported
+        if: runner.os == 'macOS'
+        env:
+          MACOS_MIN: ${{ matrix.macos_min }}
+        run: echo "MACOSX_DEPLOYMENT_TARGET=$MACOS_MIN" >> "$GITHUB_ENV"
+      - name: Build
+        run: cargo build --release --locked -p poolgate --target "$TARGET"
+      - name: The binary starts
+        run: |
+          case "$TARGET" in
+            *windows*) bin="target/$TARGET/release/poolgate.exe" ;;
+            *) bin="target/$TARGET/release/poolgate" ;;
+          esac
+          "$bin" --version
+      - name: The Linux binary is static
+        if: runner.os == 'Linux'
+        run: |
+          info=$(file -b "target/$TARGET/release/poolgate")
+          echo "$info"
+          case "$info" in
+            *"statically linked"* | *"static-pie linked"*) ;;
+            *) echo "::error::the binary is not statically linked"; exit 1 ;;
+          esac
+      # The licence notice, generated as the release workflow does: a dependency whose
+      # licence about.toml does not accept fails here instead of during the release.
+      - uses: taiki-e/install-action@ba5e746c23a7afe3397118297613968c6e2d46e6 # v2.90.16
+        if: matrix.target == 'x86_64-unknown-linux-musl'
+        with:
+          tool: cargo-about@0.9
+          fallback: none
+      - name: Third-party licence notice
+        if: matrix.target == 'x86_64-unknown-linux-musl'
+        run: cargo about generate --workspace --locked --fail -c about.toml -o THIRD-PARTY-LICENSES.html about.hbs

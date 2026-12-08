@@ -1,0 +1,50 @@
+<!DOCTYPE html>
+<!--
+  Template for THIRD-PARTY-LICENSES.html, rendered by cargo-about with about.toml.
+  One section per licence text, each listing the crates it applies to.
+-->
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>poolgate: third-party licences</title>
+  <style>
+    body { font-family: system-ui, sans-serif; margin: 0 auto; max-width: 56rem; padding: 1rem; line-height: 1.4; }
+    pre { white-space: pre-wrap; background: #f4f4f4; padding: 0.75rem; overflow-x: auto; }
+    @media (prefers-color-scheme: dark) {
+      body { background: #1e1e1e; color: #e6e6e6; }
+      pre { background: #2a2a2a; }
+      a { color: #8cc8ff; }
+    }
+  </style>
+</head>
+<body>
+  <h1>Third-party licences</h1>
+  <p>
+    poolgate is distributed under the MIT licence or the Apache License 2.0, at your option
+    (see LICENSE-MIT and LICENSE-APACHE). The program includes the open-source crates listed
+    below. Their licences and copyright notices follow.
+  </p>
+
+  <h2>Overview</h2>
+  <ul>
+    {{#each overview}}
+    <li><a href="#{{id}}">{{name}}</a> ({{count}})</li>
+    {{/each}}
+  </ul>
+
+  <h2>Licence texts</h2>
+  {{#each licenses}}
+  <section>
+    {{#if first_of_kind}}<h3 id="{{id}}">{{name}}</h3>{{/if}}
+    <p>Used by:</p>
+    <ul>
+      {{#each used_by}}
+      <li><a href="{{#if crate.repository}}{{crate.repository}}{{else}}https://crates.io/crates/{{crate.name}}{{/if}}">{{crate.name}} {{crate.version}}</a></li>
+      {{/each}}
+    </ul>
+    <pre>{{text}}</pre>
+  </section>
+  {{/each}}
+</body>
+</html>

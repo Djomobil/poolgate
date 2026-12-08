@@ -1,0 +1,67 @@
+[workspace]
+resolver = "3"
+members = [
+    "crates/pg-core",
+    "crates/pg-store",
+    "crates/pg-upstream",
+    "crates/pg-mock",
+    "crates/poolgate",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+# The toolchain of rust-toolchain.toml.
+rust-version = "1.99.1"
+license = "MIT OR Apache-2.0"
+authors = ["The poolgate authors"]
+repository = "https://github.com/Djomobil/poolgate"
+description = "Self-hosted gateway that pools your AI coding subscriptions for all of your computers"
+keywords = ["gateway", "self-hosted", "claude-code", "codex", "proxy"]
+categories = ["command-line-utilities", "web-programming::http-server", "development-tools"]
+# The project ships binaries and a container image, not crates.
+publish = false
+
+[workspace.dependencies]
+pg-core = { path = "crates/pg-core" }
+pg-store = { path = "crates/pg-store" }
+pg-upstream = { path = "crates/pg-upstream" }
+pg-mock = { path = "crates/pg-mock" }
+
+anyhow = "1"
+axum = "0.8"
+base64 = "0.23"
+bytes = "1"
+chacha20poly1305 = "0.11"
+clap = { version = "4.6", features = ["derive", "env"] }
+futures-util = "0.3"
+hex = "0.4"
+http = "1"
+hyper = { version = "1", features = ["server", "http1"] }
+hyper-util = { version = "0.1", features = ["server", "server-graceful", "service", "http1", "tokio"] }
+mime_guess = "2"
+rand = "0.10"
+# TLS through rustls with the ring provider: builds without cmake or nasm.
+reqwest = { version = "0.13", default-features = false, features = ["json", "rustls-no-provider", "stream"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+rusqlite = { version = "0.43", features = ["bundled"] }
+rust-embed = "8"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.11"
+subtle = "2"
+thiserror = "2"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "sync", "time", "signal", "io-util", "fs"] }
+tokio-stream = "0.1"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+url = "2"
+uuid = { version = "1", features = ["v4"] }
+zeroize = "1"
+
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.release]
+lto = "thin"
+strip = true

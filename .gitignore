@@ -1,0 +1,46 @@
+# Build output and release staging.
+/target
+/dist
+/stage
+
+# Server data: the database, its journal files and the key that opens the stored credentials.
+/data
+/data-mock
+*.db
+*.db-wal
+*.db-shm
+*.sqlite
+*.sqlite3
+*.sealed
+*.bak
+master.key
+*.log
+
+# Real configuration copied from an .env.example: it holds addresses, tokens and auth keys.
+.env
+.env.*
+*.env
+!.env.example
+
+# The first admin token, written to the data folder when no terminal shows it.
+admin-token.txt
+
+# Keys and certificates, such as the private CA and browser certificates of deploy/vps-admin.
+*.key
+*.pem
+*.p12
+*.pfx
+*.csr
+*.srl
+deploy/vps-admin/admin-ca.crt
+
+# Editors and operating systems.
+.vscode/
+.idea/
+*.swp
+*~
+.DS_Store
+Thumbs.db
+
+# Local assistant settings that are personal to one machine.
+.claude/settings.local.json

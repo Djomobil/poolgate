@@ -1,0 +1,16 @@
+// Tailnet policy entries for poolgate. Merge them into your tailnet policy file
+// (Tailscale admin console > Access controls). Grants are deny-by-default: if your policy
+// still holds the default rule that lets every device reach every port, remove it, or these
+// grants restrict nothing.
+{
+  "tagOwners": {
+    // Only tailnet admins may create devices tagged tag:poolgate.
+    "tag:poolgate": ["autogroup:admin"],
+  },
+  "grants": [
+    // Devices of tailnet members may use the device listener.
+    {"src": ["autogroup:member"], "dst": ["tag:poolgate"], "ip": ["tcp:8080"]},
+    // Only devices of tailnet admins reach the web UI and admin API.
+    {"src": ["autogroup:admin"], "dst": ["tag:poolgate"], "ip": ["tcp:8081"]},
+  ],
+}

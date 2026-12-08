@@ -1,0 +1,113 @@
+# poolgate behind a Traefik v3 you already run: put this file where your file provider reads
+# its dynamic configuration (providers.file.directory or providers.file.filename), then edit:
+# - gateway.example.org: the host name laptops use (it appears in two rules);
+# - websecure: the name of your HTTPS entry point;
+# - letsencrypt: the name of your certificate resolver;
+# - poolgate: the name of the poolgate container on the network it shares with Traefik.
+# Router observability needs Traefik 3.3 or later; this file was checked with Traefik 3.8.
+#
+# One router serves the device paths of the device host. Any other path of that host matches no
+# router here, so Traefik answers 404, unless another of your routers matches it too (a
+# catch-all router, for instance): check that none does. Key requests (/enroll), the health
+# check and the admin listener are then never reachable through Traefik.
+#
+# Two more routers take a path that has the shape of a device key (/d/, ten hexadecimal
+# characters, a dot) when it reaches the entry point any other way: through the server's IP
+# address, another host name of this Traefik, or plain HTTP sent to the HTTPS port. They answer
+# 418 from Traefik itself, reach no poolgate and write no access log line, so a device key sent
+# there does not land in your access log. Their priority puts them before every router of
+# yours, catch-all routers included; a path of another shape (/d/ followed by anything else) is
+# left to your routers.
+http:
+  routers:
+    poolgate-devices:
+      entryPoints:
+        - websecure
+      rule: "Host(`gateway.example.org`) && PathPrefix(`/d/`)"
+      service: poolgate-devices
+      middlewares:
+        - poolgate-rate
+        - poolgate-in-flight
+      tls:
+        certResolver: letsencrypt
+      # The path of every request holds a device key: no access log line and no trace for
+      # this router, whatever the access log and tracing settings of your Traefik.
+      observability:
+        accessLogs: false
+        tracing: false
+
+    # Over TLS, on every host but the device host. A rule's default priority is its length, so
+    # 100000 comes before any router that sets no higher priority itself.
+    poolgate-stray-keys-tls:
+      entryPoints:
+        - websecure
+      rule: '!Host(`gateway.example.org`) && PathRegexp(`^/d/[0-9a-f]{10}\.`)'
+      priority: 100000
+      service: noop@internal
+      tls: {}
+      observability:
+        accessLogs: false
+        tracing: false
+    # Plain HTTP sent to the HTTPS port, whatever the host.
+    poolgate-stray-keys:
+      entryPoints:
+        - websecure
+      rule: 'PathRegexp(`^/d/[0-9a-f]{10}\.`)'
+      priority: 100000
+      service: noop@internal
+      observability:
+        accessLogs: false
+        tracing: false
+    # If your Traefik also has a plain HTTP entry point (port 80, usually one that redirects to
+    # HTTPS), uncomment this router and name that entry point: a device URL typed with http://
+    # then gets 418 too, instead of a line in the access log. The key of such a request crossed
+    # the network in clear all the same: rotate it.
+    # poolgate-stray-keys-http:
+    #   entryPoints:
+    #     - web
+    #   rule: 'PathRegexp(`^/d/[0-9a-f]{10}\.`)'
+    #   priority: 100000
+    #   service: noop@internal
+    #   observability:
+    #     accessLogs: false
+    #     tracing: false
+
+  middlewares:
+    # Per client address (an IPv6 address counts by its /64, as poolgate counts it): 10
+    # requests a second on average, with bursts of up to 100, then 429. ipStrategy without
+    # depth takes the address of the connection, never X-Forwarded-For: keep it so, even if
+    # your entry point trusts forwarded headers.
+    poolgate-rate:
+      rateLimit:
+        average: 10
+        period: 1s
+        burst: 100
+        sourceCriterion:
+          ipStrategy:
+            ipv6Subnet: 64
+    # At most 256 requests whose answer is not over yet per client address (the default of
+    # poolgate's own bound on connections per address), then 429. Without a sourceCriterion this
+    # middleware would count per host name, one counter for everybody.
+    poolgate-in-flight:
+      inFlightReq:
+        amount: 256
+        sourceCriterion:
+          ipStrategy:
+            ipv6Subnet: 64
+    # No buffering middleware: request bodies and answers are streamed as they come. Do not
+    # add one to this router, nor to the entry point.
+
+  services:
+    poolgate-devices:
+      loadBalancer:
+        servers:
+          - url: "http://poolgate:8080"
+        serversTransport: poolgate
+
+  serversTransports:
+    poolgate:
+      forwardingTimeouts:
+        # No limit on the wait for poolgate's first answer bytes: it may wait for an upstream
+        # or move a request to another account.
+        responseHeaderTimeout: 0s
+        dialTimeout: 30s

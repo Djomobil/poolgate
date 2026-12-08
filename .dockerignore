@@ -1,0 +1,44 @@
+# Build context of ./Dockerfile, which builds from source: only the workspace sources are
+# needed. Dockerfile.release is built from a folder the release workflow lays out, so this
+# file does not apply to it. Everything below is either large, irrelevant to the image, or
+# secret.
+target
+data
+data-mock
+.git
+*.db
+*.db-wal
+*.db-shm
+master.key
+*.log
+scripts
+deploy
+
+# The same files anywhere in the tree, not only at the root.
+**/*.db
+**/*.db-wal
+**/*.db-shm
+**/*.sqlite
+**/*.sqlite3
+**/master.key
+**/admin-token.txt
+**/*.log
+
+# Configuration and secrets.
+.env
+**/.env
+**/.env.*
+*.pem
+**/*.pem
+*.key
+**/*.key
+**/*.p12
+**/*.pfx
+
+# Documentation, editors and CI files.
+docs
+README.md
+.github
+.vscode
+.idea
+**/.DS_Store

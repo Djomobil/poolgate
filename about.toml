@@ -1,0 +1,37 @@
+# cargo-about configuration: the release workflow renders about.hbs with it into
+# THIRD-PARTY-LICENSES.html, which ships in every release archive and in the container image.
+#
+#   cargo about generate --workspace --locked --fail -c about.toml -o THIRD-PARTY-LICENSES.html about.hbs
+#
+# A crate whose licence expression cannot be satisfied from this list makes the command fail,
+# so a new dependency under another licence stops the release until it has been reviewed.
+
+# Licences accepted for code that ends up in the poolgate binary. For a choice such as
+# "MIT OR Apache-2.0", the first one listed here is the one recorded. This list must stay
+# identical to `allow` in deny.toml, which pull requests are checked against, so that a
+# dependency that passes CI never stops a release here.
+accepted = [
+    "MIT",
+    "Apache-2.0",
+    "ISC",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "Zlib",
+    "Unicode-3.0",
+    "BSL-1.0",
+    "CDLA-Permissive-2.0",
+]
+
+# The release targets: crates used only on other platforms are left out.
+targets = [
+    "x86_64-pc-windows-msvc",
+    "x86_64-unknown-linux-musl",
+    "aarch64-unknown-linux-musl",
+    "aarch64-apple-darwin",
+    "x86_64-apple-darwin",
+]
+
+# Crates reached only through [build-dependencies] (such as the C compiler driver) or
+# [dev-dependencies] are not distributed in the binary.
+ignore-build-dependencies = true
+ignore-dev-dependencies = true
