@@ -172,8 +172,8 @@ irm https://github.com/Djomobil/poolgate/releases/latest/download/install.ps1 | 
 ```
 
 Chaque script télécharge l’archive qui convient à la machine, la vérifie avec sa somme SHA-256
-publiée et l’installe pour l’utilisateur courant, sans droits d’administrateur. Les archives
-existent pour Linux (x86_64 et arm64), macOS (Apple silicon et Intel) et Windows (x64).
+publiée et l’installe pour l’utilisateur courant, sans droits d’administrateur. Plus tard, `poolgate update` met le programme à jour. Les
+archives existent pour Linux (x86_64 et arm64), macOS (Apple silicon et Intel) et Windows (x64).
 
 ## L’exposer sans risque
 
@@ -200,7 +200,7 @@ retombe sur son titulaire. Lisez les conditions de vos abonnements et décidez v
 Pas du fait de poolgate. Une requête va de votre ordinateur à votre serveur poolgate, puis
 directement au fournisseur du compte qui la sert : Anthropic, OpenAI, ou le fournisseur de la
 clé API que vous avez ajoutée. Le projet n’exploite aucun service, et le programme ne contacte
-rien d’autre.
+rien d’autre, sauf GitHub quand vous lancez `poolgate update`.
 
 ### Que se passe-t-il quand le serveur est arrêté ?
 

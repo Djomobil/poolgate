@@ -217,8 +217,8 @@ irm https://github.com/Djomobil/poolgate/releases/latest/download/install.ps1 | 
 Each script downloads the archive for the machine from the
 [releases page](https://github.com/Djomobil/poolgate/releases), checks it against its
 published SHA-256, and installs it for the current user without administrator rights (in
-`~/.local/bin`, or in `%LOCALAPPDATA%\Programs\poolgate` on Windows). Running it again
-upgrades. The scripts are [scripts/install.sh](scripts/install.sh) and
+`~/.local/bin`, or in `%LOCALAPPDATA%\Programs\poolgate` on Windows). Later, `poolgate update`
+upgrades the program in place; running the script again does too. The scripts are [scripts/install.sh](scripts/install.sh) and
 [scripts/install.ps1](scripts/install.ps1) of this repository: read them first if you prefer.
 
 Each release has these archives, each with a `.sha256` file next to it:
@@ -289,8 +289,9 @@ and want many providers behind one API, an API gateway is the right tool.
 Not because of poolgate. A request goes from your computer to your own poolgate server, and
 from there straight to the vendor of the account that serves it: Anthropic, OpenAI, or the
 API-key provider you added. The project runs no service of its own, and the program contacts
-nothing else. A third party reads your traffic only if you put one in front of your server,
-as the Cloudflare Tunnel recipe does, and that recipe says so.
+nothing else, except GitHub when you run `poolgate update`. A third party reads your traffic
+only if you put one in front of your server, as the Cloudflare Tunnel recipe does, and that
+recipe says so.
 
 ### Does poolgate keep my prompts?
 

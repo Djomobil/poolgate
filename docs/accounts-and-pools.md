@@ -214,8 +214,9 @@ Two more ways to read them:
 - **Refresh quotas** on the **Accounts** screen runs one check of every account at once.
 
 poolgate sends no request of its own to keep a session or a cache warm. The only calls it makes
-for itself are sign-ins, token refreshes, these quota and spend checks, and the cost readings of
-paid requests.
+for itself are sign-ins, token refreshes, these quota and spend checks, the cost readings of paid
+requests and, only when you run `poolgate update`, the request to GitHub for the latest release
+and its download.
 
 ## Account states
 

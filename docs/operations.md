@@ -166,7 +166,32 @@ With a pinned version, change `POOLGATE_VERSION` in `.env` first (for example to
 run the same two commands. [deploy/README.md](../deploy/README.md#upgrading) covers the recipes
 with a proxy.
 
-With the binary, run the install script again, which installs the latest release in place:
+With the binary, run `poolgate update`:
+
+```sh
+poolgate update
+```
+
+It asks GitHub for the latest release, downloads the archive for this computer, checks it
+against its published SHA-256, checks that the new program runs, and puts it in place of the
+program you ran. On any failure the installed program stays as it was.
+`poolgate update --check` only tells whether a newer release exists.
+
+The command replaces the copy it is run from. If the server runs a copy kept elsewhere, as in
+the systemd example of [getting-started.md](getting-started.md#keeping-it-running), run that
+copy, then restart the service:
+
+```sh
+sudo /usr/local/bin/poolgate update
+sudo systemctl restart poolgate
+```
+
+Otherwise, stop `poolgate serve` and start it again: a server that is running keeps the old
+version until then.
+
+`poolgate update` installs only the latest release, uses no proxy, and refuses inside a
+container and for a program built from source. In those cases, or to install a given release,
+run the install script again:
 
 ```sh
 curl -fsSL https://github.com/Djomobil/poolgate/releases/latest/download/install.sh | sh
@@ -192,7 +217,7 @@ sudo install -m 755 ~/.local/bin/poolgate /usr/local/bin/poolgate
 sudo systemctl restart poolgate
 ```
 
-Otherwise, stop `poolgate serve` and start it again. Archives for every platform are also on the
+Archives for every platform are also on the
 [releases page](https://github.com/Djomobil/poolgate/releases), each with its `.sha256`.
 
 When a new version upgrades the schema, it first copies the database as it was to

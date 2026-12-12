@@ -34,7 +34,7 @@ irm https://github.com/Djomobil/poolgate/releases/latest/download/install.ps1 | 
 
 The script installs `poolgate` for the current user, in `~/.local/bin` or in
 `%LOCALAPPDATA%\Programs\poolgate`, after checking the download against its published SHA-256.
-Running it again upgrades. Open a new terminal afterwards so that `PATH` is up to date.
+Later, `poolgate update` upgrades the program; running the script again does too. Open a new terminal afterwards so that `PATH` is up to date.
 
 Install Claude Code, the Codex CLI or both as their vendors describe. poolgate does not install
 them, does not change their program files, and does not need them to be signed in.

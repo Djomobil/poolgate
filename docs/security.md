@@ -322,6 +322,25 @@ files; `poolgate doctor` only says whether they exist.
 `poolgate setup --list-addresses` and `poolgate doctor` never print the key. The device URLs they
 show stop after its first four characters, as in `http://192.168.1.10:8080/d/0123…`.
 
+## Upgrading the program
+
+`poolgate update` runs only when you type it; poolgate never looks for a new version on its
+own. It talks to GitHub over HTTPS, checked against the certificates this computer trusts,
+follows redirects only to HTTPS addresses, and sends nothing but its `User-Agent`,
+`poolgate/<version>`. It downloads the archive of one release and that release's `.sha256`
+file, refuses the archive unless the two match, takes only the program and the licence notices
+out of it, and runs the new program once with `--version` before it replaces the old one. It
+never installs an older release.
+
+This is the trust the install scripts give. The checksum comes from the same release as the
+archive: it catches a damaged or swapped download, not a release published by someone who took
+over the project's GitHub account or its release workflow, and not a proxy whose certificate
+this computer trusts. Each archive and install script also has a build provenance attestation,
+which `poolgate update` does not check. To check it yourself, download the archive and its
+`.sha256` from the [releases page](https://github.com/Djomobil/poolgate/releases) into a
+folder, run `gh attestation verify <archive> --repo Djomobil/poolgate` with the GitHub CLI,
+then run the install script with `POOLGATE_INSTALL_BASE_URL` set to that folder.
+
 ## What poolgate cannot protect against
 
 - **Someone who can see the traffic** of a plain HTTP listener: they read the device key, the

@@ -66,7 +66,7 @@ Ce que poolgate ne fait pas :
 - **Pas de comptes d’utilisateurs.** Un seul jeton d’administration donne tous les droits.
 - **Aucune ruse envers les clients.** Claude Code et le Codex CLI vont vers poolgate parce que leurs propres réglages le disent, comme ils iraient vers n’importe quelle autre adresse de base. Aucun programme n’est modifié, et aucune manipulation de DNS ou de certificat ne fait passer la passerelle pour le service du fournisseur.
 - **Aucune lecture des connexions des clients.** poolgate ne lit jamais les fichiers de connexion de Claude Code ni du Codex CLI : les comptes sont connectés sur le serveur, une seule fois.
-- **Aucune requête de son propre chef pour garder un cache ou une session « au chaud ».** Ses seuls appels à lui sont les connexions, les renouvellements de jetons, les lectures de quota et de dépense, et la lecture du coût des requêtes payantes. Ils s’identifient comme `poolgate/<version>`.
+- **Aucune requête de son propre chef pour garder un cache ou une session « au chaud ».** Ses seuls appels à lui sont les connexions, les renouvellements de jetons, les lectures de quota et de dépense, la lecture du coût des requêtes payantes et, seulement quand vous lancez `poolgate update`, la demande de la dernière version à GitHub et son téléchargement. Ils s’identifient comme `poolgate/<version>`.
 - **Aucune garantie sur les modèles tiers.** Avec une clé OpenRouter, poolgate transmet la requête de Claude Code telle quelle, à part la correspondance de modèle et les champs retirés que vous configurez. Un modèle qui n’est pas d’Anthropic peut échouer sur les appels d’outils dont Claude Code dépend : essayez-le sur une tâche courte avant de compter dessus.
 
 ---
@@ -389,7 +389,7 @@ Sous Windows, dans PowerShell :
 irm https://github.com/Djomobil/poolgate/releases/latest/download/install.ps1 | iex
 ```
 
-Relancer le script met le programme à jour. Ouvrez ensuite un nouveau terminal, pour que le `PATH` soit à jour.
+Plus tard, `poolgate update` met le programme à jour ; relancer le script le fait aussi. Ouvrez ensuite un nouveau terminal, pour que le `PATH` soit à jour.
 
 Installez Claude Code, le Codex CLI ou les deux comme leurs fournisseurs l’expliquent. poolgate ne les installe pas, ne modifie pas leurs programmes et n’a pas besoin qu’ils soient connectés.
 
@@ -844,6 +844,7 @@ Cette partie résume ce qu’on règle le plus souvent. La liste complète de ch
 | `poolgate claude`, `poolgate codex` | chaque ordinateur | lance Claude Code ou le Codex CLI à travers poolgate |
 | `poolgate run -- <COMMANDE>` | chaque ordinateur | lance une commande avec l’environnement de poolgate |
 | `poolgate doctor` | chaque ordinateur | vérifie l’installation de l’ordinateur ; ne change rien |
+| `poolgate update` | tout ordinateur dont le programme vient d’une version publiée | met le programme à jour vers la dernière version, après avoir vérifié sa somme SHA-256 publiée ; `--check` dit seulement s’il en existe une plus récente |
 | `poolgate --version`, `poolgate help <COMMANDE>` | partout | la version, l’aide d’une commande |
 
 ### 9.2 Options de `poolgate serve`
@@ -865,7 +866,7 @@ Chaque option peut aussi venir de sa variable d’environnement ; l’option l�
 | `--auth-failures` | `POOLGATE_AUTH_FAILURES` | `10` | échecs d’authentification en une minute qui bloquent une adresse (0 à 1000 ; `0` désactive le blocage) |
 | `--auth-lockout-secs` | `POOLGATE_AUTH_LOCKOUT_SECS` | `60` | durée du blocage, en secondes (1 à 86400) |
 
-Le serveur écrit son journal sur la sortie d’erreur. La variable `RUST_LOG` en règle le niveau (`RUST_LOG=debug`, `RUST_LOG=warn`) ; par défaut `info`. L’image de conteneur fixe `POOLGATE_LISTEN=0.0.0.0:8080`, `POOLGATE_ADMIN_LISTEN=0.0.0.0:8081` et `POOLGATE_DATA_DIR=/data`. Les variables propres aux fichiers Compose (`POOLGATE_BIND`, `POOLGATE_VERSION` et d’autres) sont décrites dans [deploy/README.md](../../deploy/README.md#configuration).
+Le serveur écrit son journal sur la sortie d’erreur. La variable `RUST_LOG` en règle le niveau (`RUST_LOG=debug`, `RUST_LOG=warn`) ; par défaut `info`. L’image de conteneur fixe `POOLGATE_LISTEN=0.0.0.0:8080`, `POOLGATE_ADMIN_LISTEN=0.0.0.0:8081`, `POOLGATE_DATA_DIR=/data` et `POOLGATE_IN_CONTAINER=1`. Les variables propres aux fichiers Compose (`POOLGATE_BIND`, `POOLGATE_VERSION` et d’autres) sont décrites dans [deploy/README.md](../../deploy/README.md#configuration).
 
 ### 9.3 Réglages de l’interface
 
@@ -1072,6 +1073,12 @@ poolgate transmet une requête dans le format où le client l’a envoyée, sans
 
 Tous les autres en-têtes et le reste du corps arrivent au fournisseur tels que le client les a envoyés. Quand un compte échoue ou n’a plus de quota, poolgate envoie la même requête au compte suivant de la route, avec l’identifiant de connexion et l’identifiant de ce compte. Les appels que poolgate fait pour lui-même (connexion, renouvellement de jeton, lecture des quotas) portent son propre `User-Agent`, `poolgate/<version>`.
 
+### 10.13 Mettre à jour le programme
+
+`poolgate update` ne tourne que quand vous le lancez ; poolgate ne cherche jamais de nouvelle version de lui-même. La commande parle à GitHub en HTTPS, vérifié avec les certificats auxquels l’ordinateur fait confiance, ne suit de redirection que vers une adresse HTTPS, et n’envoie rien d’autre que son `User-Agent`, `poolgate/<version>`. Elle télécharge l’archive d’une version et son fichier `.sha256`, refuse l’archive si les deux ne correspondent pas, n’en tire que le programme et les notices de licence, et lance une fois le nouveau programme avec `--version` avant de remplacer l’ancien. Elle n’installe jamais une version plus ancienne.
+
+C’est la confiance que donnent les scripts d’installation. La somme vient de la même version que l’archive : elle détecte un téléchargement abîmé ou échangé, pas une version publiée par quelqu’un qui aurait pris le compte GitHub du projet ou son processus de publication, ni un proxy dont l’ordinateur accepte le certificat. Chaque archive et chaque script d’installation a aussi une attestation de provenance, que `poolgate update` ne vérifie pas. Pour la vérifier vous-même, téléchargez l’archive et son `.sha256` depuis la [page des versions](https://github.com/Djomobil/poolgate/releases) dans un dossier, lancez `gh attestation verify <archive> --repo Djomobil/poolgate` avec le GitHub CLI, puis lancez le script d’installation avec `POOLGATE_INSTALL_BASE_URL` sur ce dossier.
+
 Référence complète : [security.md](../security.md).
 
 ---
@@ -1155,7 +1162,24 @@ docker compose up -d
 
 Avec une version fixée, changez d’abord `POOLGATE_VERSION` dans `.env` (par exemple `0.2.0`), puis lancez les deux mêmes commandes. [deploy/README.md](../../deploy/README.md#upgrading) couvre les recettes avec un proxy.
 
-Avec le programme, relancez le script d’installation, qui installe la dernière version à la place de l’ancienne :
+Avec le programme, lancez `poolgate update` :
+
+```sh
+poolgate update
+```
+
+La commande demande à GitHub quelle est la dernière version, télécharge l’archive qui convient à l’ordinateur, la vérifie avec sa somme SHA-256 publiée, vérifie que le nouveau programme démarre, puis le met à la place de celui que vous avez lancé. En cas d’échec, le programme installé reste tel qu’il était. `poolgate update --check` dit seulement s’il existe une version plus récente.
+
+La commande remplace la copie depuis laquelle elle est lancée. Si le serveur fait tourner une copie rangée ailleurs, comme le service de la section [2.3](#23-le-faire-tourner-comme-service-linux-systemd), lancez cette copie-là, puis redémarrez le service :
+
+```sh
+sudo /usr/local/bin/poolgate update
+sudo systemctl restart poolgate
+```
+
+Sinon, arrêtez `poolgate serve` et relancez-le : un serveur en marche garde l’ancienne version jusque-là.
+
+`poolgate update` n’installe que la dernière version, ne passe par aucun proxy, et refuse de tourner dans un conteneur ou sur un programme compilé depuis les sources. Dans ces cas, ou pour une version précise, relancez le script d’installation :
 
 ```sh
 curl -fsSL https://github.com/Djomobil/poolgate/releases/latest/download/install.sh | sh
@@ -1181,8 +1205,6 @@ Si le serveur fait tourner une copie rangée ailleurs, comme le service de la se
 sudo install -m 755 ~/.local/bin/poolgate /usr/local/bin/poolgate
 sudo systemctl restart poolgate
 ```
-
-Sinon, arrêtez `poolgate serve` et relancez-le.
 
 Quand une nouvelle version met à jour le schéma, elle copie d’abord la base d’avant dans `poolgate.db.v<N>.bak`, `<N>` étant l’ancienne version du schéma, et écrit dans le journal `the database schema was upgraded; the database as it was before is kept in the backup file`. Pour revenir à la version précédente, arrêtez le serveur, restaurez votre sauvegarde (ou renommez ce fichier en `poolgate.db` après avoir écarté la nouvelle), et lancez la version précédente. Supprimez le fichier `.bak` quand vous n’en avez plus besoin : il contient les mêmes secrets que la base.
 

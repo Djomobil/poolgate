@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 
 mod device;
 mod doctor;
-mod hello;
+pub(crate) mod hello;
 mod jsonedit;
 mod keyrequest;
 mod launch;

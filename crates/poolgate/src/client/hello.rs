@@ -202,7 +202,7 @@ pub(super) fn is_admin_answer(status: u16, body: &[u8]) -> bool {
 }
 
 /// The error and its causes, without the URL it was for.
-pub(super) fn describe_error(e: reqwest::Error) -> String {
+pub(crate) fn describe_error(e: reqwest::Error) -> String {
     let e = e.without_url();
     let mut text = e.to_string();
     let mut source = e.source();
