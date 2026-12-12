@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.3.0](https://github.com/Djomobil/poolgate/compare/v0.2.0...v0.3.0) (2026-12-12)
+
+
+### Features
+
+* serve one launch with a single pool of the key's route ([#9](https://github.com/Djomobil/poolgate/issues/9)) ([ec4479f](https://github.com/Djomobil/poolgate/commit/ec4479f6544f1be857096c1f6463004921cae722))
+
 ## [0.2.0](https://github.com/Djomobil/poolgate/compare/v0.1.1...v0.2.0) (2026-12-12)
 
 
