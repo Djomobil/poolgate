@@ -185,6 +185,8 @@ jobs:
             macos_min: "10.15"
     env:
       TARGET: ${{ matrix.target }}
+      # Read by the compiler (option_env!), as in release.yml.
+      POOLGATE_RELEASE_TARGET: ${{ matrix.target }}
       CC_x86_64_unknown_linux_musl: musl-gcc
       CC_aarch64_unknown_linux_musl: musl-gcc
       CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS: -C target-feature=+crt-static
@@ -216,6 +218,19 @@ jobs:
             *) bin="target/$TARGET/release/poolgate" ;;
           esac
           "$bin" --version
+      - name: The binary knows its release target
+        run: |
+          case "$TARGET" in
+            *windows*) bin="target/$TARGET/release/poolgate.exe" ;;
+            *) bin="target/$TARGET/release/poolgate" ;;
+          esac
+          # The first line names the target before any request; what GitHub answers does not matter here.
+          out=$("$bin" update --check 2>&1 | tr -d '\r' || true)
+          echo "$out"
+          case "$out" in
+            "This program: "*"$TARGET)"*) ;;
+            *) echo "::error::the binary was built without POOLGATE_RELEASE_TARGET=$TARGET"; exit 1 ;;
+          esac
       - name: The Linux binary is static
         if: runner.os == 'Linux'
         run: |

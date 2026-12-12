@@ -50,11 +50,12 @@ the same folder and edit it. (A release page offers the base files as `docker-co
 by you only (`chmod 600 .env`) and never commit it.
 
 The compose files configure poolgate through environment variables, never through options of
-`serve`. The image sets `POOLGATE_LISTEN=0.0.0.0:8080`, `POOLGATE_ADMIN_LISTEN=0.0.0.0:8081` and
-`POOLGATE_DATA_DIR=/data`, and its health check (`poolgate healthcheck`, every 30 seconds) asks
-`GET /api/health` on the port of `POOLGATE_ADMIN_LISTEN`. It does not see a
-`serve --admin-listen` option, so move the admin port with the variable only: with the option,
-the server runs but `docker ps` shows the container `unhealthy`, its health log says
+`serve`. The image sets `POOLGATE_LISTEN=0.0.0.0:8080`, `POOLGATE_ADMIN_LISTEN=0.0.0.0:8081`,
+`POOLGATE_DATA_DIR=/data` and `POOLGATE_IN_CONTAINER=1`, and its health check
+(`poolgate healthcheck`, every 30 seconds) asks `GET /api/health` on the port of
+`POOLGATE_ADMIN_LISTEN`. It does not see a `serve --admin-listen` option, so move the admin port
+with the variable only: with the option, the server runs but `docker ps` shows the container
+`unhealthy`, its health log says
 `poolgate healthcheck: could not connect to http://127.0.0.1:8081/api/health`, and an
 orchestrator that restarts unhealthy containers restarts it.
 
@@ -211,6 +212,8 @@ With `POOLGATE_VERSION=latest` this moves to the newest release. With a pinned v
 of a minor version (0.1 to 0.2) or a major one. The proxy and VPN images are pinned in `.env`
 too (`CADDY_IMAGE`, `TRAEFIK_IMAGE`, `TAILSCALE_IMAGE`, `CLOUDFLARED_IMAGE`): raise them now and
 then to get their security fixes.
+
+`poolgate update` refuses to run inside the container: the image is what you upgrade.
 
 ### Backing up
 

@@ -272,6 +272,9 @@ jobs:
     env:
       TARGET: ${{ matrix.target }}
       VERSION: ${{ needs.plan.outputs.version }}
+      # Read by the compiler (option_env!) so that `poolgate update` knows which archive fits
+      # this binary.
+      POOLGATE_RELEASE_TARGET: ${{ matrix.target }}
       CC_x86_64_unknown_linux_musl: musl-gcc
       CC_aarch64_unknown_linux_musl: musl-gcc
       CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS: -C target-feature=+crt-static
@@ -320,6 +323,16 @@ jobs:
             echo "::error::expected 'poolgate $VERSION', the binary printed '$out'"
             exit 1
           fi
+
+      - name: The binary knows its release target
+        run: |
+          # The first line names the target before any request; what GitHub answers does not matter here.
+          out=$("$BIN_PATH" update --check 2>&1 | tr -d '\r' || true)
+          echo "$out"
+          case "$out" in
+            "This program: "*"$TARGET)"*) ;;
+            *) echo "::error::the binary was built without POOLGATE_RELEASE_TARGET=$TARGET"; exit 1 ;;
+          esac
 
       - name: The Linux binary is static
         if: runner.os == 'Linux'
@@ -454,6 +467,17 @@ jobs:
             echo "::error::expected 'poolgate $VERSION', the image printed '$out'"
             exit 1
           fi
+
+      - name: The published image refuses to update itself
+        env:
+          DIGEST: ${{ steps.push.outputs.digest }}
+        run: |
+          out=$(docker run --rm --platform linux/amd64 "$IMAGE@$DIGEST" update 2>&1 || true)
+          echo "$out"
+          case "$out" in
+            *"inside a container"*) ;;
+            *) echo "::error::the image did not refuse poolgate update"; exit 1 ;;
+          esac
 
       - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
         with:

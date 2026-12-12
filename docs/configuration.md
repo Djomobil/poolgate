@@ -10,6 +10,7 @@ default. It is a reference: to set a server up for the first time, read
 - [poolgate serve](#poolgate-serve)
 - [Server maintenance commands](#server-maintenance-commands)
 - [poolgate login](#poolgate-login)
+- [poolgate update](#poolgate-update)
 - [Laptop commands](#laptop-commands)
 - [Environment variables](#environment-variables)
 - [Settings stored by the server](#settings-stored-by-the-server)
@@ -52,6 +53,7 @@ it.
 | `poolgate codex [ARGS...]` | each laptop | Runs the Codex CLI through poolgate; every argument goes to `codex` unchanged |
 | `poolgate run -- <COMMAND> [ARGS...]` | each laptop | Runs any command with the poolgate environment |
 | `poolgate doctor` | each laptop | Checks the laptop's set-up and reports; changes nothing |
+| `poolgate update` | any computer whose program comes from a release | Upgrades the program to the latest release, after checking the download against its published SHA-256; `--check` only tells whether a newer release exists |
 | `poolgate --version` | anywhere | Prints the version |
 | `poolgate help <COMMAND>` | anywhere | Prints the help of a command |
 
@@ -170,6 +172,27 @@ What counts as private, for this option and for `setup --insecure-http`: loopbac
 `::1`, `fc00::/7` and `fe80::/10`, `localhost`, a name without a dot, and names that end with
 `.local`, `.lan`, `.home.arpa` or `.internal`.
 
+## poolgate update
+
+| Option | Meaning |
+|---|---|
+| `--check` | Only tells whether a newer release exists; downloads nothing and changes nothing |
+
+`update` asks `https://github.com/Djomobil/poolgate/releases/latest` which release is the
+latest, downloads the archive for this computer and its `.sha256` from that release, and
+refuses the archive unless the two match. It then runs the new program once with `--version`,
+and only then puts it in place of the program you ran. On any failure the installed program
+stays as it was. It exits 0 when the program is now the latest release, already was, or is
+newer; 1 otherwise, with one line that starts with `poolgate update: `.
+
+It contacts GitHub only when you run it, through no proxy, and never installs an older
+release. It refuses inside a container (pull a newer image instead) and for a program built
+from source. It replaces the copy it is run from: with a copy in `/usr/local/bin`, run
+`sudo /usr/local/bin/poolgate update`. A server that is running keeps the old version until it
+is restarted. On Windows the program that was running stays as `poolgate.exe.<…>.old` until
+the next upgrade removes it. The licence notices are rewritten where the install script put
+them. See [operations.md](operations.md#upgrading).
+
 ## Laptop commands
 
 ### poolgate setup
@@ -225,10 +248,11 @@ No options. It exits 0 when every required check passes, 1 otherwise.
 | `POOLGATE_ADMIN_LISTEN` | `healthcheck` | Port (and address) of the admin listener to ask |
 | `RUST_LOG` | `serve` | Log level, default `info` |
 
-The container image sets `POOLGATE_LISTEN=0.0.0.0:8080`, `POOLGATE_ADMIN_LISTEN=0.0.0.0:8081`
-and `POOLGATE_DATA_DIR=/data`. The compose files in `deploy/` also read variables of their own
-(`POOLGATE_BIND`, `POOLGATE_PORT`, `POOLGATE_VERSION`, `POOLGATE_IMAGE`, `POOLGATE_DATA`,
-`POOLGATE_USER`, `EDGE_NET` and others); poolgate itself never reads them. They are described in
+The container image sets `POOLGATE_LISTEN=0.0.0.0:8080`, `POOLGATE_ADMIN_LISTEN=0.0.0.0:8081`,
+`POOLGATE_DATA_DIR=/data` and `POOLGATE_IN_CONTAINER=1`. The compose files in `deploy/` also
+read variables of their own (`POOLGATE_BIND`, `POOLGATE_PORT`, `POOLGATE_VERSION`,
+`POOLGATE_IMAGE`, `POOLGATE_DATA`, `POOLGATE_USER`, `EDGE_NET` and others); poolgate itself
+never reads them. They are described in
 [deploy/README.md](../deploy/README.md#configuration).
 
 ### Read by the laptop commands
@@ -265,6 +289,15 @@ When no server answers and `--if-down direct` is set, they remove `ANTHROPIC_BAS
 | `POOLGATE_INSTALL_DIR` | `~/.local/bin` (Linux, macOS), `%LOCALAPPDATA%\Programs\poolgate` (Windows) | Folder for the program |
 | `POOLGATE_INSTALL_BASE_URL` | the GitHub release | Where the release files are fetched from: a URL or a local folder |
 | `POOLGATE_INSTALL_NO_MODIFY_PATH` | unset | Windows only: `1` leaves the user `PATH` unchanged |
+
+### Read by poolgate update
+
+| Variable | Meaning |
+|---|---|
+| `POOLGATE_IN_CONTAINER` | Set by the container images. When it is set, `update` refuses |
+| `XDG_DATA_HOME`, `HOME` | Linux and macOS: where the install script put the licence notices |
+
+`update` reads none of the install scripts' variables and no proxy variable.
 
 ## Settings stored by the server
 

@@ -109,8 +109,9 @@ can also turn on read-only **Quota checks** in **Settings**, or click **Refresh 
 ### Does poolgate keep my sessions or caches warm with requests of its own?
 
 No. It sends no request of its own to keep a cache or a session warm. Its own calls are sign-ins,
-token refreshes, the optional quota and spend checks, and the cost readings of paid requests, and
-they identify as `poolgate/<version>`.
+token refreshes, the optional quota and spend checks, the cost readings of paid requests and,
+only when you run `poolgate update`, the request to GitHub for the latest release and its
+download. They identify as `poolgate/<version>`.
 
 ### Can I use an API key paid per token?
 
@@ -227,8 +228,8 @@ with an empty data folder and sign the accounts in again. Back up regularly with
 ### How do I back up and upgrade?
 
 `poolgate backup --to <folder>` copies the database and the master key while the server runs. Take one
-before each upgrade. See [operations.md](operations.md#backing-up) and
-[operations.md](operations.md#upgrading).
+before each upgrade. With the binary, `poolgate update` installs the latest release. See
+[operations.md](operations.md#backing-up) and [operations.md](operations.md#upgrading).
 
 ### Can I run two poolgate servers on the same accounts?
 
@@ -237,8 +238,9 @@ the other out. Run one server; give it several addresses instead.
 
 ### What does the server need?
 
-Little: one process, a SQLite database, and an outgoing internet connection to the vendors. The
-compose files give the container a memory limit of 512 MB.
+Little: one process, a SQLite database, and an outgoing internet connection to the vendors (and
+to GitHub when you run `poolgate update`). The compose files give the container a memory limit
+of 512 MB.
 
 ### Where are the error messages explained?
 

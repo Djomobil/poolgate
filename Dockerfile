@@ -19,10 +19,12 @@ USER 65532:65532
 VOLUME /data
 EXPOSE 8080 8081
 # Read by `serve`; `backup` and `admin-token` read the data folder, `healthcheck` the admin
-# port. An option on the command line wins over its variable.
+# port. An option on the command line wins over its variable. `update` reads
+# POOLGATE_IN_CONTAINER and refuses: a container is upgraded by pulling a newer image.
 ENV POOLGATE_LISTEN=0.0.0.0:8080 \
     POOLGATE_ADMIN_LISTEN=0.0.0.0:8081 \
-    POOLGATE_DATA_DIR=/data
+    POOLGATE_DATA_DIR=/data \
+    POOLGATE_IN_CONTAINER=1
 # Asks GET /api/health on 127.0.0.1 and the port of POOLGATE_ADMIN_LISTEN. Exec form: the
 # image has no shell. The check does not see `serve --admin-listen`: move the admin port
 # with POOLGATE_ADMIN_LISTEN, which both read, or the container turns unhealthy while the

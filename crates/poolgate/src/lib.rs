@@ -35,6 +35,7 @@ mod state;
 #[cfg(test)]
 mod test_dir;
 mod ui;
+pub mod update;
 mod usage_watch;
 mod validate;
 

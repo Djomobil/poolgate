@@ -248,6 +248,14 @@ enum Command {
     },
     /// Checks this machine's poolgate set-up and reports; changes nothing.
     Doctor,
+    /// Upgrades this program to the latest release on GitHub, after checking the download
+    /// against its published SHA-256. Contacts GitHub only when run; on any failure the
+    /// program stays as it was.
+    Update {
+        /// Only tells whether a newer release exists; downloads nothing and changes nothing.
+        #[arg(long)]
+        check: bool,
+    },
 }
 
 fn parse_provider(value: &str) -> Result<Provider, String> {
@@ -520,6 +528,7 @@ fn main() -> ExitCode {
         Command::Run { command } => return poolgate::client::run(command),
         Command::Doctor => return poolgate::client::doctor(),
         Command::Healthcheck { url } => return healthcheck(url, &process_env),
+        Command::Update { check } => return update(check, &process_env),
         other => other,
     };
     match server_main(command) {
@@ -552,6 +561,34 @@ fn healthcheck(url: Option<String>, env: EnvLookup<'_>) -> ExitCode {
         Ok(()) => ExitCode::SUCCESS,
         Err(line) => {
             eprintln!("poolgate healthcheck: {line}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+/// `poolgate update`: the refusals that need no request, then `poolgate::update::run`. Exit
+/// status 0 when it ends well, 1 with one line on standard error otherwise.
+fn update(check: bool, env: EnvLookup<'_>) -> ExitCode {
+    let done = (|| {
+        if poolgate::update::in_container(env(poolgate::update::CONTAINER_VARIABLE).is_some(), |p| p.exists()) {
+            return Err(poolgate::update::IN_CONTAINER.to_owned());
+        }
+        let target = poolgate::update::release_target().ok_or_else(|| poolgate::update::FROM_SOURCE.to_owned())?;
+        let program = poolgate::update::this_program()?;
+        let notices = poolgate::update::notice_dir(&program, env("XDG_DATA_HOME"), env("HOME"));
+        poolgate::update::run(&poolgate::update::Request {
+            origin: poolgate::update::REPOSITORY,
+            target,
+            current: env!("CARGO_PKG_VERSION"),
+            program: &program,
+            notices: notices.as_deref(),
+            check,
+        })
+    })();
+    match done {
+        Ok(_) => ExitCode::SUCCESS,
+        Err(text) => {
+            eprintln!("poolgate update: {text}");
             ExitCode::FAILURE
         }
     }
@@ -774,7 +811,8 @@ async fn run(command: Command) -> anyhow::Result<()> {
         | Command::Claude { .. }
         | Command::Codex { .. }
         | Command::Run { .. }
-        | Command::Doctor => Ok(()),
+        | Command::Doctor
+        | Command::Update { .. } => Ok(()),
     }
 }
 
@@ -958,6 +996,14 @@ mod tests {
             let e = parse(&args).err().unwrap_or_else(|| panic!("{a} with {b}"));
             assert_eq!(e.kind(), clap::error::ErrorKind::ArgumentConflict, "{a} with {b}");
         }
+    }
+
+    #[test]
+    fn update_parses_with_and_without_check() {
+        assert!(matches!(parse(&["poolgate", "update"]).unwrap(), Command::Update { check: false }));
+        assert!(matches!(parse(&["poolgate", "update", "--check"]).unwrap(), Command::Update { check: true }));
+        assert!(parse(&["poolgate", "update", "--force"]).is_err());
+        assert!(parse(&["poolgate", "update", "0.2.0"]).is_err());
     }
 
     fn ranges(list: &[&str]) -> Vec<IpRange> {

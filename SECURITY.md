@@ -31,7 +31,7 @@ whether the problem is still there.
 In scope:
 
 - the `poolgate` binary: the server (device listener, admin API, web UI) and the laptop
-  commands (`setup`, `login`, `doctor`, `claude`, `codex`, `run`);
+  commands (`setup`, `login`, `doctor`, `claude`, `codex`, `run`, `update`);
 - how it stores credentials (the database and `master.key`);
 - the container image `ghcr.io/djomobil/poolgate`, the release archives and the install
   scripts;
