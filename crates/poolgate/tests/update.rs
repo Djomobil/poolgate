@@ -327,6 +327,8 @@ struct Served {
     tag: String,
     /// The files of `/cdn/<file>`; any other is a 404.
     files: HashMap<String, Vec<u8>>,
+    /// A file whose `/cdn/` address redirects to itself, without end.
+    endless: Option<String>,
     /// Requests for `releases/latest`.
     latest: AtomicUsize,
     /// Requests for a release file or a `/cdn/` file.
@@ -351,12 +353,18 @@ struct ReleaseStub {
 impl ReleaseStub {
     /// Starts the stub on a free port.
     fn start(tag: &str, files: HashMap<String, Vec<u8>>) -> ReleaseStub {
+        ReleaseStub::start_with(tag, files, None)
+    }
+
+    /// `start`, where the `/cdn/` address of the file `endless` redirects to itself.
+    fn start_with(tag: &str, files: HashMap<String, Vec<u8>>, endless: Option<String>) -> ReleaseStub {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         listener.set_nonblocking(true).unwrap();
         let addr = listener.local_addr().unwrap();
         let served = Arc::new(Served {
             tag: tag.to_owned(),
             files,
+            endless,
             latest: AtomicUsize::new(0),
             downloads: AtomicUsize::new(0),
         });
@@ -411,6 +419,9 @@ async fn answer(State(served): State<Arc<Served>>, uri: Uri) -> Response {
     }
     if let Some(file) = path.strip_prefix("/cdn/") {
         served.downloads.fetch_add(1, Ordering::SeqCst);
+        if served.endless.as_deref() == Some(file) {
+            return found(format!("/cdn/{file}"));
+        }
         return match served.files.get(file) {
             Some(bytes) => (StatusCode::OK, bytes.clone()).into_response(),
             None => StatusCode::NOT_FOUND.into_response(),
@@ -642,6 +653,43 @@ fn a_missing_file_is_named_and_changes_nothing() {
         )
     );
     assert!(!e.contains("/cdn/"), "a redirect target is never named");
+    installed.assert_unchanged(&before);
+}
+
+#[test]
+fn a_checksum_file_over_its_size_limit_changes_nothing() {
+    let installed = Installed::new("large-sum");
+    let before = installed.listing();
+    let sum = format!("{}.sha256", asset());
+    let mut files = release_files(&small_archive());
+    files.insert(sum.clone(), vec![b'0'; 2048]);
+    let stub = ReleaseStub::start(VERSION, files);
+    let e = installed.run(&stub, "0.0.1", false).unwrap_err();
+    assert_eq!(
+        e,
+        format!(
+            "{}/releases/download/v{VERSION}/{sum} sent more data than a release file holds. Nothing was changed.",
+            stub.origin
+        )
+    );
+    installed.assert_unchanged(&before);
+}
+
+#[test]
+fn a_file_redirected_without_end_changes_nothing() {
+    let installed = Installed::new("endless");
+    let before = installed.listing();
+    let sum = format!("{}.sha256", asset());
+    let stub = ReleaseStub::start_with(VERSION, release_files(&small_archive()), Some(sum.clone()));
+    let e = installed.run(&stub, "0.0.1", false).unwrap_err();
+    assert_eq!(
+        e,
+        format!(
+            "{}/releases/download/v{VERSION}/{sum} was redirected more than 5 times. Nothing was changed.",
+            stub.origin
+        )
+    );
+    assert_eq!(stub.downloads(), 6, "the first request, then five redirects followed");
     installed.assert_unchanged(&before);
 }
 
