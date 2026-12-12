@@ -7,17 +7,25 @@ use pg_core::api::{GroupBy, Metric};
 use pg_store::LedgerPosition;
 
 /// What the data plane does with a request, decided from its method and raw path alone.
+///
+/// A device path may name one pool between the key and the tail,
+/// `/d/{presented}/pool/{pool}/{tail}`: the request is then served by that pool alone.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum DataRoute<'a> {
-    /// `HEAD /d/{presented}/api/hello`: answered 200 with no body, without looking at the key.
+    /// `HEAD /d/{presented}[/pool/{pool}]/api/hello`: answered 200 with no body, without
+    /// looking at the key.
     HelloHead,
-    /// `GET /d/{presented}/api/hello`: the key is checked and named in the answer.
+    /// `GET /d/{presented}[/pool/{pool}]/api/hello`: the key is checked and named in the
+    /// answer, and the pool, when one is named, is checked against the key's route.
     HelloGet {
         presented: &'a str,
+        pool: Option<&'a str>,
     },
-    /// A call to forward. `upstream_path` is what follows the device prefix and is sent as it is.
+    /// A call to forward. `upstream_path` is what follows the device prefix and the pool
+    /// segment, and is sent as it is.
     Forward {
         presented: &'a str,
+        pool: Option<&'a str>,
         upstream_path: &'a str,
         provider: Provider,
         inference: bool,
@@ -67,27 +75,52 @@ pub(crate) fn classify<'a>(method: &Method, path: &'a str) -> DataRoute<'a> {
             DataRoute::NotFound
         };
     }
-    let Some(rest) = path.strip_prefix("/d/") else {
+    let Some(DevicePathParts { presented, pool, tail }) = device_path_parts(path) else {
         return DataRoute::NotFound;
     };
-    let Some(slash) = rest.find('/') else {
-        return DataRoute::NotFound;
-    };
-    let (presented, tail) = rest.split_at(slash);
-    if presented.is_empty() {
+    if pool.is_some_and(|name| !is_pool_name(name)) {
         return DataRoute::NotFound;
     }
     if tail == "/api/hello" {
         return match *method {
             Method::HEAD => DataRoute::HelloHead,
-            Method::GET => DataRoute::HelloGet { presented },
+            Method::GET => DataRoute::HelloGet { presented, pool },
             _ => DataRoute::NotFound,
         };
     }
     match DEVICE_PATHS.iter().find(|p| p.tail == tail && p.method == method.as_str()) {
-        Some(p) => DataRoute::Forward { presented, upstream_path: tail, provider: p.provider, inference: p.inference },
+        Some(p) => {
+            DataRoute::Forward { presented, pool, upstream_path: tail, provider: p.provider, inference: p.inference }
+        }
         None => DataRoute::NotFound,
     }
+}
+
+/// A device path cut into its parts: `/d/{presented}[/pool/{pool}]{tail}`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct DevicePathParts<'a> {
+    pub presented: &'a str,
+    /// The segment after `/pool/`, whatever it holds: `classify` checks it is a pool name.
+    pub pool: Option<&'a str>,
+    /// What follows the key and the pool segment, from its leading `/`.
+    pub tail: &'a str,
+}
+
+/// The parts of `/d/{presented}[/pool/{pool}]{tail}`; `None` when the path is not under
+/// `/d/`, the key is empty or nothing follows it. Only one pool segment is taken: a second
+/// stays in the tail. `/pool/{pool}` with nothing after it is a tail, not a pool.
+pub(crate) fn device_path_parts(path: &str) -> Option<DevicePathParts<'_>> {
+    let rest = path.strip_prefix("/d/")?;
+    let slash = rest.find('/')?;
+    let (presented, tail) = rest.split_at(slash);
+    if presented.is_empty() {
+        return None;
+    }
+    let chosen = tail.strip_prefix("/pool/").and_then(|after| after.find('/').map(|end| after.split_at(end)));
+    Some(match chosen {
+        Some((pool, tail)) => DevicePathParts { presented, pool: Some(pool), tail },
+        None => DevicePathParts { presented, pool: None, tail },
+    })
 }
 
 /// Longest codex `session-id` header kept.
@@ -161,10 +194,14 @@ pub(crate) fn owner(value: &str) -> Result<Option<String>, Invalid> {
     if value.trim().is_empty() { Ok(None) } else { name("owner", value).map(Some) }
 }
 
+/// Whether `value` is 1 to 32 characters of a-z, 0-9, _ and -.
+pub(crate) fn is_pool_name(value: &str) -> bool {
+    (1..=32).contains(&value.len())
+        && value.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_' || b == b'-')
+}
+
 pub(crate) fn pool_name(field: &'static str, value: &str) -> Result<(), Invalid> {
-    let ok_len = (1..=32).contains(&value.len());
-    let ok_chars = value.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_' || b == b'-');
-    if ok_len && ok_chars {
+    if is_pool_name(value) {
         Ok(())
     } else {
         Err(Invalid::new(
@@ -782,6 +819,7 @@ mod tests {
     fn classify_routes() {
         let fwd = |presented, upstream_path, provider, inference| DataRoute::Forward {
             presented,
+            pool: None,
             upstream_path,
             provider,
             inference,
@@ -806,7 +844,7 @@ mod tests {
             classify(&Method::GET, "/d/k.s/backend-api/codex/models"),
             fwd("k.s", "/backend-api/codex/models", Provider::Codex, false)
         );
-        assert_eq!(classify(&Method::GET, "/d/k.s/api/hello"), DataRoute::HelloGet { presented: "k.s" });
+        assert_eq!(classify(&Method::GET, "/d/k.s/api/hello"), DataRoute::HelloGet { presented: "k.s", pool: None });
         assert_eq!(classify(&Method::HEAD, "/d/anything/api/hello"), DataRoute::HelloHead);
         for (m, p) in [
             (Method::GET, "/d/k.s/backend-api/codex/responses"),
@@ -830,6 +868,84 @@ mod tests {
         ] {
             assert_eq!(classify(&m, p), DataRoute::NotFound, "{m} {p}");
         }
+    }
+
+    #[test]
+    fn a_pool_between_the_key_and_the_tail_is_carried_on_every_device_path() {
+        for p in DEVICE_PATHS {
+            let method = Method::from_bytes(p.method.as_bytes()).unwrap();
+            let path = format!("/d/k.s/pool/red-team_2{}", p.tail);
+            assert_eq!(
+                classify(&method, &path),
+                DataRoute::Forward {
+                    presented: "k.s",
+                    pool: Some("red-team_2"),
+                    upstream_path: p.tail,
+                    provider: p.provider,
+                    inference: p.inference,
+                },
+                "{path}"
+            );
+        }
+        assert_eq!(
+            classify(&Method::GET, "/d/k.s/pool/redteam/api/hello"),
+            DataRoute::HelloGet { presented: "k.s", pool: Some("redteam") }
+        );
+        assert_eq!(classify(&Method::HEAD, "/d/anything/pool/redteam/api/hello"), DataRoute::HelloHead);
+        let longest = "a".repeat(32);
+        assert_eq!(
+            classify(&Method::POST, &format!("/d/k.s/pool/{longest}/v1/messages")),
+            DataRoute::Forward {
+                presented: "k.s",
+                pool: Some(&longest),
+                upstream_path: "/v1/messages",
+                provider: Provider::Anthropic,
+                inference: true,
+            }
+        );
+    }
+
+    #[test]
+    fn a_pool_segment_of_any_other_shape_is_no_route() {
+        let too_long = format!("/d/k.s/pool/{}/v1/messages", "a".repeat(33));
+        for (m, p) in [
+            (Method::POST, "/d/k.s/pool/Redteam/v1/messages"),
+            (Method::POST, "/d/k.s/pool/red.team/v1/messages"),
+            (Method::POST, "/d/k.s/pool/red%20team/v1/messages"),
+            (Method::POST, too_long.as_str()),
+            (Method::POST, "/d/k.s/pool//v1/messages"),
+            (Method::POST, "/d/k.s/pool/a/pool/b/v1/messages"),
+            (Method::GET, "/d/k.s/pool/a/pool/b/api/hello"),
+            (Method::POST, "/d/k.s/pool/redteam"),
+            (Method::POST, "/d/k.s/pool/redteam/"),
+            (Method::GET, "/d/k.s/pool/redteam"),
+            (Method::POST, "/d/k.s/pool/redteam/v1/models"),
+            (Method::POST, "/d/k.s/pool/redteam/v1/messages/"),
+            (Method::GET, "/d/k.s/pool/redteam/v1/messages"),
+            (Method::POST, "/d/k.s/pool/redteam/backend-api/codex/other"),
+            (Method::POST, "/d/k.s/pool/redteam/api/hello"),
+            (Method::HEAD, "/d/k.s/pool/Redteam/api/hello"),
+            (Method::GET, "/d/k.s/pool/../v1/messages"),
+            (Method::POST, "/d/k.s/pool/redteam/../v1/messages"),
+            (Method::POST, "/d//pool/redteam/v1/messages"),
+            (Method::POST, "/d/k.s/pools/redteam/v1/messages"),
+        ] {
+            assert_eq!(classify(&m, p), DataRoute::NotFound, "{m} {p}");
+        }
+    }
+
+    #[test]
+    fn device_paths_split_into_key_pool_and_tail() {
+        let parts = |presented, pool, tail| Some(DevicePathParts { presented, pool, tail });
+        assert_eq!(device_path_parts("/d/k.s/v1/messages"), parts("k.s", None, "/v1/messages"));
+        assert_eq!(device_path_parts("/d/k.s/pool/x/v1/messages"), parts("k.s", Some("x"), "/v1/messages"));
+        assert_eq!(device_path_parts("/d/k.s/pool/X Y/v1"), parts("k.s", Some("X Y"), "/v1"));
+        assert_eq!(device_path_parts("/d/k.s/pool//v1"), parts("k.s", Some(""), "/v1"));
+        assert_eq!(device_path_parts("/d/k.s/pool/a/pool/b/v1"), parts("k.s", Some("a"), "/pool/b/v1"));
+        assert_eq!(device_path_parts("/d/k.s/pool/x"), parts("k.s", None, "/pool/x"));
+        assert_eq!(device_path_parts("/d/k.s"), None);
+        assert_eq!(device_path_parts("/d//pool/x/v1"), None);
+        assert_eq!(device_path_parts("/v1/messages"), None);
     }
 
     #[test]

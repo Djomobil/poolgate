@@ -609,6 +609,10 @@ pub struct HelloResponse {
     pub poolgate: String,
     /// The device key's name.
     pub key: String,
+    /// The pool the path named, `GET /d/<key>/pool/<pool>/api/hello`, once checked to be in
+    /// the key's route; absent for the plain path.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pool: Option<String>,
 }
 
 /// `POST /enroll` on the device listener: a laptop asks for a device key. Any other field

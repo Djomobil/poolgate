@@ -22,8 +22,41 @@ const MOCK_ACCOUNTS: [&str; 4] = ["alpha", "bravo", "charlie", "redteam"];
 #[derive(Parser)]
 #[command(name = "poolgate", version, about = env!("CARGO_PKG_DESCRIPTION"))]
 struct Cli {
+    /// Serves this launch of `claude`, `codex` or `run` with one pool of the device key's
+    /// route and no other: `poolgate --pool <NAME> claude`. Goes before the command [env:
+    /// POOLGATE_POOL]
+    #[arg(long, value_name = "NAME")]
+    pool: Option<OsString>,
     #[command(subcommand)]
     command: Command,
+}
+
+/// Why `--pool` is refused before any command but the launchers.
+const POOL_MISPLACED: &str = "poolgate: --pool goes with claude, codex and run";
+
+/// True when `--pool` is given to a command it does not go with.
+fn pool_misplaced(pool: Option<&OsString>, command: &Command) -> bool {
+    pool.is_some() && !matches!(command, Command::Claude { .. } | Command::Codex { .. } | Command::Run { .. })
+}
+
+/// True when the command line gives `--pool` before a command that is not a launcher, or
+/// before no command at all, as in `poolgate --pool x help` or `poolgate --pool x --version`:
+/// clap answers those itself, before `pool_misplaced` can see them.
+fn pool_before_other_command(args: &[OsString]) -> bool {
+    let mut pool = false;
+    let mut rest = args.iter().skip(1);
+    while let Some(arg) = rest.next() {
+        match arg.to_str() {
+            Some("--pool") => {
+                pool = true;
+                rest.next();
+            }
+            Some(option) if option.starts_with('-') => pool |= option.starts_with("--pool="),
+            Some(command) => return pool && !matches!(command, "claude" | "codex" | "run"),
+            None => break,
+        }
+    }
+    pool
 }
 
 // Parsed once at start and then taken apart: the size of `Serve` costs nothing.
@@ -202,7 +235,8 @@ enum Command {
         ])]
         list_addresses: bool,
         /// What `poolgate claude`, `poolgate codex` and `poolgate run` do when no address answers:
-        /// stop, or direct to start the client on this computer's own sign-in. Default: stop.
+        /// stop, or direct to start the client on this computer's own sign-in, except for a launch
+        /// with a pool (`poolgate --pool`), which stops. Default: stop.
         #[arg(long, value_enum, value_name = "CHOICE", conflicts_with = "undo")]
         if_down: Option<IfDown>,
         /// Accepts an http:// address of a host that is not on this machine or a private
@@ -229,19 +263,22 @@ enum Command {
         #[arg(long)]
         undo: bool,
     },
-    /// Runs Claude Code through poolgate; every argument goes to `claude` unchanged.
+    /// Runs Claude Code through poolgate; every argument goes to `claude` unchanged. `poolgate
+    /// --pool <NAME> claude` serves the launch with that pool of the key's route alone.
     #[command(disable_help_flag = true)]
     Claude {
         #[arg(trailing_var_arg = true, allow_hyphen_values = true, num_args = 0..)]
         args: Vec<OsString>,
     },
-    /// Runs the Codex CLI through poolgate; every argument goes to `codex` unchanged.
+    /// Runs the Codex CLI through poolgate; every argument goes to `codex` unchanged. `poolgate
+    /// --pool <NAME> codex` serves the launch with that pool of the key's route alone.
     #[command(disable_help_flag = true)]
     Codex {
         #[arg(trailing_var_arg = true, allow_hyphen_values = true, num_args = 0..)]
         args: Vec<OsString>,
     },
     /// Runs a command with the poolgate environment: `poolgate run -- <command> [arguments...]`.
+    /// `poolgate --pool <NAME> run -- <command>` serves it with that pool of the key's route alone.
     Run {
         #[arg(trailing_var_arg = true, allow_hyphen_values = true, required = true, num_args = 1.., value_name = "COMMAND")]
         command: Vec<OsString>,
@@ -465,29 +502,53 @@ fn serve_options(
     })
 }
 
-/// The client and its arguments when the command line is `poolgate claude ...` or
-/// `poolgate codex ...`: every argument after the subcommand, exactly as given. Parsed by
-/// clap, a first `--` would be taken as clap's own separator and not reach the client.
-fn wrapper_call(args: &[OsString]) -> Option<(ClientKind, Vec<OsString>)> {
-    let kind = match args.get(1)?.to_str()? {
+/// The client, the value of a `--pool` before it, and its arguments when the command line is
+/// `poolgate [--pool <NAME>] claude ...` or `poolgate [--pool <NAME>] codex ...`: every
+/// argument after the subcommand, exactly as given. Parsed by clap, a first `--` would be
+/// taken as clap's own separator and not reach the client.
+fn wrapper_call(args: &[OsString]) -> Option<(ClientKind, Option<OsString>, Vec<OsString>)> {
+    let (pool, at) = match args.get(1)?.to_str() {
+        Some("--pool") => (Some(args.get(2)?.clone()), 3),
+        Some(given) => match given.strip_prefix("--pool=") {
+            Some(value) => (Some(OsString::from(value)), 2),
+            None => (None, 1),
+        },
+        None => return None,
+    };
+    let kind = match args.get(at)?.to_str()? {
         "claude" => ClientKind::Claude,
         "codex" => ClientKind::Codex,
         _ => return None,
     };
-    Some((kind, args[2..].to_vec()))
+    Some((kind, pool, args[at + 1..].to_vec()))
 }
 
 fn main() -> ExitCode {
     let raw: Vec<OsString> = std::env::args_os().collect();
     match wrapper_call(&raw) {
-        Some((ClientKind::Claude, args)) => return poolgate::client::claude(args),
-        Some((ClientKind::Codex, args)) => return poolgate::client::codex(args),
+        Some((ClientKind::Claude, pool, args)) => return poolgate::client::claude(pool, args),
+        Some((ClientKind::Codex, pool, args)) => return poolgate::client::codex(pool, args),
         None => {}
     }
-    let cli = Cli::parse_from(raw);
+    let Cli { pool, command } = match Cli::try_parse_from(&raw) {
+        Ok(cli) => cli,
+        Err(e) => {
+            if matches!(e.kind(), clap::error::ErrorKind::DisplayHelp | clap::error::ErrorKind::DisplayVersion)
+                && pool_before_other_command(&raw)
+            {
+                eprintln!("{POOL_MISPLACED}");
+                return ExitCode::FAILURE;
+            }
+            e.exit()
+        }
+    };
+    if pool_misplaced(pool.as_ref(), &command) {
+        eprintln!("{POOL_MISPLACED}");
+        return ExitCode::FAILURE;
+    }
     // The laptop commands run before any logging is set up: the wrappers print nothing of
     // their own, and nothing may echo the device URL.
-    let command = match cli.command {
+    let command = match command {
         Command::Setup {
             url,
             server,
@@ -523,9 +584,9 @@ fn main() -> ExitCode {
                 undo,
             });
         }
-        Command::Claude { args } => return poolgate::client::claude(args),
-        Command::Codex { args } => return poolgate::client::codex(args),
-        Command::Run { command } => return poolgate::client::run(command),
+        Command::Claude { args } => return poolgate::client::claude(pool, args),
+        Command::Codex { args } => return poolgate::client::codex(pool, args),
+        Command::Run { command } => return poolgate::client::run(pool, command),
         Command::Doctor => return poolgate::client::doctor(),
         Command::Healthcheck { url } => return healthcheck(url, &process_env),
         Command::Update { check } => return update(check, &process_env),
@@ -870,13 +931,140 @@ mod tests {
         let call = |args: &[&str]| wrapper_call(&os(args));
         assert_eq!(
             call(&["poolgate", "claude", "--", "-p", "hi"]),
-            Some((ClientKind::Claude, os(&["--", "-p", "hi"])))
+            Some((ClientKind::Claude, None, os(&["--", "-p", "hi"])))
         );
-        assert_eq!(call(&["poolgate", "codex", "--", "--foo"]), Some((ClientKind::Codex, os(&["--", "--foo"]))));
-        assert_eq!(call(&["poolgate", "claude"]), Some((ClientKind::Claude, Vec::new())));
+        assert_eq!(call(&["poolgate", "codex", "--", "--foo"]), Some((ClientKind::Codex, None, os(&["--", "--foo"]))));
+        assert_eq!(call(&["poolgate", "claude"]), Some((ClientKind::Claude, None, Vec::new())));
         assert_eq!(call(&["poolgate", "run", "--", "claude"]), None);
         assert_eq!(call(&["poolgate", "--version"]), None);
         assert_eq!(call(&["poolgate"]), None);
+    }
+
+    #[test]
+    fn the_command_line_is_well_formed() {
+        use clap::CommandFactory as _;
+        Cli::command().debug_assert();
+    }
+
+    #[test]
+    fn a_pool_goes_before_the_launchers_and_reaches_them() {
+        let call = |args: &[&str]| wrapper_call(&os(args));
+        let pool = Some(OsString::from("redteam"));
+        assert_eq!(
+            call(&["poolgate", "--pool", "redteam", "claude", "--", "-p", "hi"]),
+            Some((ClientKind::Claude, pool.clone(), os(&["--", "-p", "hi"])))
+        );
+        assert_eq!(
+            call(&["poolgate", "--pool=redteam", "codex", "exec", "x"]),
+            Some((ClientKind::Codex, pool.clone(), os(&["exec", "x"])))
+        );
+        // The value is the launchers' to check, whatever it holds.
+        assert_eq!(
+            call(&["poolgate", "--pool", "", "claude"]),
+            Some((ClientKind::Claude, Some(OsString::new()), vec![]))
+        );
+        assert_eq!(
+            call(&["poolgate", "--pool=Bad!", "claude"]),
+            Some((ClientKind::Claude, Some("Bad!".into()), vec![]))
+        );
+        // After the subcommand, --pool is the client's own option.
+        assert_eq!(
+            call(&["poolgate", "claude", "--pool", "x"]),
+            Some((ClientKind::Claude, None, os(&["--pool", "x"])))
+        );
+        assert_eq!(call(&["poolgate", "--pool", "redteam", "run", "--", "tool"]), None);
+        assert_eq!(call(&["poolgate", "--pool", "redteam"]), None);
+        assert_eq!(call(&["poolgate", "--pool", "x", "--pool", "y", "claude"]), None);
+
+        let cli = |args: &[&str]| Cli::try_parse_from(args);
+        let Cli { pool: given, command: Command::Run { command } } =
+            cli(&["poolgate", "--pool", "redteam", "run", "--", "tool", "--pool", "y"]).unwrap()
+        else {
+            panic!("not run");
+        };
+        assert_eq!((given, command), (pool.clone(), os(&["tool", "--pool", "y"])));
+        let Cli { pool: given, command: Command::Claude { args } } =
+            cli(&["poolgate", "--pool=redteam", "claude", "--pool", "x"]).unwrap()
+        else {
+            panic!("not claude");
+        };
+        assert_eq!((given, args), (pool.clone(), os(&["--pool", "x"])));
+        let Cli { pool: given, command: Command::Claude { args } } =
+            cli(&["poolgate", "claude", "--pool", "x"]).unwrap()
+        else {
+            panic!("not claude");
+        };
+        assert_eq!((given, args), (None, os(&["--pool", "x"])));
+        assert!(cli(&["poolgate", "--pool", "x", "--pool", "y", "run", "--", "tool"]).is_err());
+        assert!(cli(&["poolgate", "--pool", "x"]).is_err(), "a pool alone is no command");
+        // Login keeps its own --pool, which names the pools of a new account.
+        let Cli { pool: given, command: Command::Login { pools, .. } } =
+            cli(&["poolgate", "login", "--server", "http://h:8081", "--pool", "a", "--pool", "b"]).unwrap()
+        else {
+            panic!("not login");
+        };
+        assert_eq!((given, pools), (None, vec!["a".to_owned(), "b".to_owned()]));
+    }
+
+    #[test]
+    fn a_pool_is_refused_before_any_command_but_the_launchers() {
+        let misplaced = |args: &[&str]| {
+            let Cli { pool, command } = Cli::try_parse_from(args).unwrap();
+            pool_misplaced(pool.as_ref(), &command)
+        };
+        for args in [
+            &["poolgate", "--pool", "x", "setup", "--undo"][..],
+            &["poolgate", "--pool", "x", "doctor"],
+            &["poolgate", "--pool", "x", "serve"],
+            &["poolgate", "--pool", "x", "update", "--check"],
+            &["poolgate", "--pool", "x", "healthcheck"],
+            &["poolgate", "--pool", "x", "admin-token"],
+            &["poolgate", "--pool", "x", "backup", "--to", "b"],
+            &["poolgate", "--pool", "x", "login", "--server", "http://h:8081"],
+        ] {
+            assert!(misplaced(args), "{args:?}");
+        }
+        for args in [
+            &["poolgate", "--pool", "x", "run", "--", "tool"][..],
+            &["poolgate", "--pool", "x", "claude"],
+            &["poolgate", "--pool", "x", "codex"],
+            &["poolgate", "doctor"],
+            &["poolgate", "setup", "--undo"],
+            &["poolgate", "login", "--server", "http://h:8081", "--pool", "a"],
+        ] {
+            assert!(!misplaced(args), "{args:?}");
+        }
+        assert_eq!(POOL_MISPLACED, "poolgate: --pool goes with claude, codex and run");
+    }
+
+    #[test]
+    fn a_pool_is_refused_before_the_help_and_the_version_too() {
+        use clap::error::ErrorKind;
+        let answered = |args: &[&str]| {
+            Cli::try_parse_from(args)
+                .is_err_and(|e| matches!(e.kind(), ErrorKind::DisplayHelp | ErrorKind::DisplayVersion))
+        };
+        for args in [
+            &["poolgate", "--pool", "x", "help"][..],
+            &["poolgate", "--pool", "x", "help", "doctor"],
+            &["poolgate", "--pool", "x", "help", "claude"],
+            &["poolgate", "--pool=x", "--version"],
+            &["poolgate", "--pool", "x", "--help"],
+            &["poolgate", "--pool", "x", "doctor", "--help"],
+            &["poolgate", "-V", "--pool", "x"],
+        ] {
+            assert!(answered(args), "{args:?}");
+            assert!(pool_before_other_command(&os(args)), "{args:?}");
+        }
+        for args in [
+            &["poolgate", "--pool", "x", "run", "--help"][..],
+            &["poolgate", "help", "claude"],
+            &["poolgate", "--version"],
+            &["poolgate", "login", "--pool", "a", "--help"],
+        ] {
+            assert!(answered(args), "{args:?}");
+            assert!(!pool_before_other_command(&os(args)), "{args:?}");
+        }
     }
 
     #[test]

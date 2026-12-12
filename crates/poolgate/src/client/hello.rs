@@ -1,4 +1,5 @@
-//! `GET <device URL>/api/hello`: whether the server answers and knows the key.
+//! `GET <device URL>/api/hello`: whether the server answers and knows the key; and
+//! `GET <device URL>/pool/<pool>/api/hello`: whether the key may use that pool.
 
 use std::error::Error as _;
 use std::time::Duration;
@@ -124,9 +125,92 @@ fn http_client(wait: Duration) -> Result<reqwest::Client, String> {
 /// How much sooner than the whole exchange the connection attempt gives up.
 const CONNECT_MARGIN: Duration = Duration::from_millis(100);
 
+/// What the server answered to `GET <device URL>/pool/<pool>/api/hello`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PoolHello {
+    /// poolgate's 200 naming the pool: the server knows the key and the key's route holds
+    /// the pool.
+    InRoute,
+    /// poolgate's 200 that does not name the pool asked about: what answered did not read
+    /// the pool in the address, so nothing says it would serve the launch with that pool
+    /// alone.
+    Unnamed,
+    /// poolgate's 403 saying that the key's route does not hold the pool. The server's
+    /// message, made safe to print.
+    NotInRoute(String),
+    /// poolgate's 404 "no such route": the server does not serve a pool chosen at launch.
+    NoRoute,
+    /// Any other answer, read as the plain hello reads it.
+    Other(Hello),
+}
+
+/// The start of the message poolgate sends when the key's route does not hold the pool.
+const NOT_IN_ROUTE: &str = "poolgate: this device key's route does not include the pool";
+/// poolgate's message for a path it does not serve.
+const NO_ROUTE: &str = "poolgate: no such route";
+
+/// Asks the server whether the key may use `pool`, with User-Agent poolgate/<version>,
+/// waiting at most `wait`.
+pub fn pool_hello(device: &DeviceUrl, pool: &str, wait: Duration) -> PoolHello {
+    let runtime = match tokio::runtime::Builder::new_current_thread().enable_all().build() {
+        Ok(rt) => rt,
+        Err(e) => return PoolHello::Other(Hello::Unreachable(format!("cannot start the HTTP runtime ({e})"))),
+    };
+    let answer = runtime.block_on(async {
+        let client = http_client(wait).map_err(Hello::Unreachable)?;
+        fetch(&client, device, format!("{}/pool/{pool}/api/hello", device.full()), wait).await
+    });
+    runtime.shutdown_background();
+    match answer {
+        Err(no_answer) => PoolHello::Other(no_answer),
+        Ok((status, body)) => match pool_known(status, &body, pool) {
+            PoolHello::NotInRoute(message) => PoolHello::NotInRoute(device.scrub(&message)),
+            PoolHello::Other(other) => PoolHello::Other(scrubbed(device, other)),
+            known => known,
+        },
+    }
+}
+
+/// What a complete answer to the check of `pool` says.
+fn pool_known(status: u16, body: &[u8], pool: &str) -> PoolHello {
+    match (status, poolgate_error(body)) {
+        (403, Some(message)) if message.starts_with(NOT_IN_ROUTE) => {
+            PoolHello::NotInRoute(super::keyrequest::server_text(&message))
+        }
+        (404, Some(message)) if message == NO_ROUTE => PoolHello::NoRoute,
+        (200, _) => match serde_json::from_slice::<HelloResponse>(body) {
+            Ok(h) if h.ok && h.pool.as_deref() == Some(pool) => PoolHello::InRoute,
+            Ok(h) if h.ok => PoolHello::Unnamed,
+            _ => PoolHello::Other(Hello::NotPoolgate),
+        },
+        _ => PoolHello::Other(known(status, body)),
+    }
+}
+
 /// One check of `device`, bounded by `wait` from the connection to the end of the answer.
 async fn ask(client: reqwest::Client, device: DeviceUrl, wait: Duration) -> Hello {
-    let url = format!("{}/api/hello", device.full());
+    match fetch(&client, &device, format!("{}/api/hello", device.full()), wait).await {
+        Err(no_answer) => no_answer,
+        Ok((status, body)) => scrubbed(&device, known(status, &body)),
+    }
+}
+
+/// `answer` with the server's message, when it holds one, made free of the key of `device`.
+fn scrubbed(device: &DeviceUrl, answer: Hello) -> Hello {
+    match answer {
+        Hello::Refused { status, message } => Hello::Refused { status, message: device.scrub(&message) },
+        other => other,
+    }
+}
+
+/// `GET url` on the server of `device`, bounded by `wait` from the connection to the end of
+/// the answer: its status and body, or the `Hello` that says why there is none to read.
+async fn fetch(
+    client: &reqwest::Client,
+    device: &DeviceUrl,
+    url: String,
+    wait: Duration,
+) -> Result<(u16, Vec<u8>), Hello> {
     let exchange = async {
         let resp = client.get(url).send().await?;
         let status = resp.status().as_u16();
@@ -142,12 +226,9 @@ async fn ask(client: reqwest::Client, device: DeviceUrl, wait: Duration) -> Hell
         Ok(Ok(answer)) => Ok(answer),
     };
     match answer {
-        Err(why) => Hello::Unreachable(device.scrub(&why)),
-        Ok((_, None)) => Hello::TooLarge,
-        Ok((status, Some(body))) => match known(status, &body) {
-            Hello::Refused { status, message } => Hello::Refused { status, message: device.scrub(&message) },
-            other => other,
-        },
+        Err(why) => Err(Hello::Unreachable(device.scrub(&why))),
+        Ok((_, None)) => Err(Hello::TooLarge),
+        Ok((status, Some(body))) => Ok((status, body)),
     }
 }
 
@@ -242,6 +323,12 @@ mod tests {
     /// `hello` against a listener on an ephemeral port that answers one request with
     /// `status` carrying `body`.
     fn hello_on(status: &str, body: &str) -> Hello {
+        answered_once(status, body, hello).0
+    }
+
+    /// `ask` against a listener on an ephemeral port that answers one request with `status`
+    /// carrying `body`, with the request line the listener received.
+    fn answered_once<T>(status: &str, body: &str, ask: impl FnOnce(&DeviceUrl) -> T) -> (T, String) {
         use std::io::{BufRead, BufReader, Write};
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let port = listener.local_addr().unwrap().port();
@@ -252,17 +339,89 @@ mod tests {
         let server = std::thread::spawn(move || {
             let (stream, _) = listener.accept().unwrap();
             let mut reader = BufReader::new(stream);
+            let mut request = String::new();
+            reader.read_line(&mut request).unwrap();
             let mut line = String::new();
             while reader.read_line(&mut line).unwrap() > 0 && line != "\r\n" {
                 line.clear();
             }
             // The reader may stop before the whole of a large answer is taken.
             let _ = reader.into_inner().write_all(response.as_bytes());
+            request.trim_end().to_owned()
         });
         let device = DeviceUrl::parse(&format!("http://127.0.0.1:{port}/d/0123456789.abcDEF_-xyz")).unwrap();
-        let answer = hello(&device);
-        server.join().unwrap();
-        answer
+        let answer = ask(&device);
+        (answer, server.join().unwrap())
+    }
+
+    #[test]
+    fn the_pool_check_asks_the_pool_path_and_tells_its_answers_apart() {
+        let pool = |status: &str, body: &str| answered_once(status, body, |d| pool_hello(d, "redteam", HELLO_WAIT));
+        let (answer, request) = pool("200 OK", r#"{"ok":true,"poolgate":"9.9.9","key":"laptop","pool":"redteam"}"#);
+        assert_eq!(answer, PoolHello::InRoute);
+        assert_eq!(request, "GET /d/0123456789.abcDEF_-xyz/pool/redteam/api/hello HTTP/1.1");
+        // A hello that names no pool, or another one, did not come from the pool path.
+        assert_eq!(pool("200 OK", r#"{"ok":true,"poolgate":"9.9.9","key":"laptop"}"#).0, PoolHello::Unnamed);
+        assert_eq!(
+            pool("200 OK", r#"{"ok":true,"poolgate":"9.9.9","key":"laptop","pool":"default"}"#).0,
+            PoolHello::Unnamed
+        );
+        let (answer, _) = pool(
+            "403 Forbidden",
+            r#"{"type":"error","error":{"type":"permission_error","message":"poolgate: this device key's route does not include the pool \"redteam\""}}"#,
+        );
+        assert_eq!(
+            answer,
+            PoolHello::NotInRoute("this device key's route does not include the pool \"redteam\"".into())
+        );
+        let (answer, _) = pool(
+            "404 Not Found",
+            r#"{"type":"error","error":{"type":"not_found_error","message":"poolgate: no such route"}}"#,
+        );
+        assert_eq!(answer, PoolHello::NoRoute);
+        // The refusal from this address has the same status and type: only its message tells.
+        let (answer, _) = pool(
+            "403 Forbidden",
+            r#"{"type":"error","error":{"type":"permission_error","message":"poolgate: this device key is not accepted from this address"}}"#,
+        );
+        assert_eq!(
+            answer,
+            PoolHello::Other(Hello::Refused {
+                status: 403,
+                message: "this device key is not accepted from this address".into()
+            })
+        );
+        // A 404 that is not poolgate's says nothing about the server's version.
+        assert_eq!(pool("404 Not Found", "not found").0, PoolHello::Other(Hello::Status(404)));
+        assert_eq!(
+            pool(
+                "404 Not Found",
+                r#"{"error":{"code":"not_found","message":"device requests go to the device listener"}}"#
+            )
+            .0,
+            PoolHello::Other(Hello::AdminListener)
+        );
+        assert_eq!(pool("200 OK", "<html>router login</html>").0, PoolHello::Other(Hello::NotPoolgate));
+        assert_eq!(
+            pool(
+                "400 Bad Request",
+                r#"{"type":"error","error":{"type":"invalid_request_error","message":"poolgate: unknown or disabled device key"}}"#
+            )
+            .0,
+            PoolHello::Other(Hello::UnknownKey)
+        );
+        assert_eq!(pool("500 Internal Server Error", "{}").0, PoolHello::Other(Hello::Status(500)));
+    }
+
+    #[test]
+    fn a_server_message_naming_the_key_is_scrubbed_from_the_pool_check() {
+        let (answer, _) = answered_once(
+            "403 Forbidden",
+            r#"{"type":"error","error":{"type":"permission_error","message":"poolgate: this device key's route does not include the pool \"redteam\" for 0123456789.abcDEF_-xyz"}}"#,
+            |d| pool_hello(d, "redteam", HELLO_WAIT),
+        );
+        let PoolHello::NotInRoute(message) = answer else { panic!("{answer:?}") };
+        assert!(!message.contains("abcDEF"), "{message}");
     }
 
     #[test]

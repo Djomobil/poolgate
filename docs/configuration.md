@@ -49,16 +49,17 @@ it.
 | `poolgate healthcheck` | the server | Asks the admin listener whether the server is up; exit status 0 and no output when it answers |
 | `poolgate login --server <URL>` | any computer with a browser | Signs an account in to a server that runs elsewhere |
 | `poolgate setup` | each laptop | Points Claude Code and the Codex CLI at the server; `--undo` puts everything back |
-| `poolgate claude [ARGS...]` | each laptop | Runs Claude Code through poolgate; every argument goes to `claude` unchanged |
-| `poolgate codex [ARGS...]` | each laptop | Runs the Codex CLI through poolgate; every argument goes to `codex` unchanged |
-| `poolgate run -- <COMMAND> [ARGS...]` | each laptop | Runs any command with the poolgate environment |
+| `poolgate [--pool <NAME>] claude [ARGS...]` | each laptop | Runs Claude Code through poolgate; every argument after `claude` goes to `claude` unchanged |
+| `poolgate [--pool <NAME>] codex [ARGS...]` | each laptop | Runs the Codex CLI through poolgate; every argument after `codex` goes to `codex` unchanged |
+| `poolgate [--pool <NAME>] run -- <COMMAND> [ARGS...]` | each laptop | Runs any command with the poolgate environment |
 | `poolgate doctor` | each laptop | Checks the laptop's set-up and reports; changes nothing |
 | `poolgate update` | any computer whose program comes from a release | Upgrades the program to the latest release, after checking the download against its published SHA-256; `--check` only tells whether a newer release exists |
 | `poolgate --version` | anywhere | Prints the version |
 | `poolgate help <COMMAND>` | anywhere | Prints the help of a command |
 
 `poolgate claude --help` and `poolgate codex --help` print the help of Claude Code and of the
-Codex CLI, because every argument goes to them. Use `poolgate help claude` for poolgate's own.
+Codex CLI, because every argument after the command goes to them. Use `poolgate help claude` for
+poolgate's own.
 
 Development builds made with the `mock` feature also have a fake upstream (`serve --mock`,
 `mock-upstream`). Release builds do not; see [CONTRIBUTING.md](../CONTRIBUTING.md).
@@ -227,11 +228,21 @@ The server check (`GET <address>/d/<key>/api/hello`) waits at most 5 seconds.
 
 ### poolgate claude, poolgate codex, poolgate run
 
-They take no option of their own. Every argument goes to the program they start.
+They have one option, `--pool`, which goes before the command. Every argument after `claude` or
+`codex`, and after `run --`, goes to the program they start.
 
-Before starting it, they ask every address of the client file at once whether it knows the
-key, waiting at most 2 seconds for each. See [clients.md](clients.md) for the order and the
-fallback.
+| Option | Variable | Meaning |
+|---|---|---|
+| `--pool <NAME>` or `--pool=<NAME>` | `POOLGATE_POOL` | Serves this launch with one pool of the key's route and no other account: `poolgate --pool redteam claude`. 1 to 32 characters: `a` to `z`, `0` to `9`, `-` and `_`. The server must run poolgate 0.3.0 or later |
+
+`--pool` wins over `POOLGATE_POOL`. Before any other command, `--pool` is refused with exit
+status 1. `poolgate claude --pool x` is not this option: `--pool x` goes to Claude Code.
+
+Before starting the program, they ask every address of the client file at once whether it knows
+the key, waiting at most 2 seconds for each. With a pool, they then ask the address picked whether
+the key's route holds the pool (`GET <address>/d/<key>/pool/<name>/api/hello`), waiting at most 2
+seconds, and never fall back to the computer's own sign-in. See [clients.md](clients.md) for the
+order, the fallback and [the launch with a pool](clients.md#one-pool-for-one-launch).
 
 ### poolgate doctor
 
@@ -260,6 +271,7 @@ never reads them. They are described in
 | Variable | Meaning |
 |---|---|
 | `POOLGATE_URL` | A device URL. When set, it wins over the client file: the launchers use this address alone, without a check or a fallback |
+| `POOLGATE_POOL` | The pool that serves a launch of `poolgate claude`, `poolgate codex` or `poolgate run` when `--pool` is not given. Only an empty value counts as unset; the value is not trimmed, so spaces are refused as a pool name. The other commands do not use it |
 | `POOLGATE_CLIENT_DIR` | Folder of poolgate's client files, in place of the default below |
 | `APPDATA` (Windows), `XDG_CONFIG_HOME` or `HOME` (elsewhere) | Default client folder: `%APPDATA%\poolgate` on Windows, `$XDG_CONFIG_HOME/poolgate` or `~/.config/poolgate` elsewhere |
 | `CLAUDE_CONFIG_DIR` | Claude Code's configuration folder, default `~/.claude` |
@@ -274,12 +286,13 @@ never reads them. They are described in
 
 | Variable | Set by | Value |
 |---|---|---|
-| `ANTHROPIC_BASE_URL` | `poolgate claude`, `poolgate run` | The device URL, `<address>/d/<key>` |
-| `POOLGATE_CODEX_BASE_URL` | `poolgate run` | `<address>/d/<key>/backend-api/codex`, for scripts that call the Codex endpoints |
+| `ANTHROPIC_BASE_URL` | `poolgate claude`, `poolgate run` | The device URL, `<address>/d/<key>`; with a pool, `<address>/d/<key>/pool/<name>` |
+| `POOLGATE_CODEX_BASE_URL` | `poolgate run` | `<address>/d/<key>/backend-api/codex`, for scripts that call the Codex endpoints; with a pool, `<address>/d/<key>/pool/<name>/backend-api/codex` |
 | `NO_PROXY` | all three | The list it held, plus the server's host, when a proxy variable is set |
 
 When no server answers and `--if-down direct` is set, they remove `ANTHROPIC_BASE_URL` and
-`POOLGATE_CODEX_BASE_URL` from the environment instead.
+`POOLGATE_CODEX_BASE_URL` from the environment instead, except for a launch with a pool, which
+stops.
 
 ### Read by the install scripts
 
@@ -327,7 +340,7 @@ approved.
 |---|---|---|---|
 | Device name (`name`) | required | 1 to 64 characters, no control characters | Shown in the web UI and the ledger |
 | Owner (`owner`) | none | 1 to 64 characters | A label that groups usage on the **Usage** screen |
-| Route (`route`) | `["default"]` | one or more pool names, no duplicates | Pools tried in order: a later pool is used only when no account of the earlier ones is under the switch threshold |
+| Route (`route`) | `["default"]` | one or more pool names, no duplicates | Pools tried in order: a later pool is used only when no account of the earlier ones is under the switch threshold. A request whose path names one of these pools (`poolgate --pool`) uses that pool alone |
 | Enabled (`enabled`) | on | on, off | A disabled key is refused like an unknown one |
 | Allow paid accounts (`allow_paid`) | off | on, off | Whether pay-per-token API key accounts may serve this key |
 | Key daily cap (`paid_daily_cap_usd`) | none | an amount above 0, up to 6 decimals | Most this key may spend on paid accounts per UTC day |
@@ -415,7 +428,7 @@ that exists already keeps the access rights it has.
 |---|---|---|
 | `<client dir>/client.json` | `setup` | The device URL, the other addresses, the `--if-down` choice and the record of what `setup` changed, for `--undo`. On Linux and macOS, readable by its owner only; on Windows it keeps the access rights of its folder |
 | `<client dir>/launch-state.json` | the launchers | The address that answered last |
-| `<client dir>/claude-settings-<…>.json` | `poolgate claude` | A settings file passed to Claude Code with `--settings`, when Claude Code's own `settings.json` names another base URL; one per server address, so two launches at once never share one |
+| `<client dir>/claude-settings-<…>.json` | `poolgate claude` | A settings file passed to Claude Code with `--settings`, when Claude Code's own `settings.json` names another base URL; one per server address, and one more per pool chosen at launch at that address, so two launches at once towards different places never share one |
 | `<Claude Code folder>/settings.json` | `setup` | `env.ANTHROPIC_BASE_URL`, and `env.NO_PROXY` when a proxy variable is set |
 | `<Codex folder>/config.toml` | `setup` | `model_provider = "poolgate"` at the top level and a provider block between `# >>> poolgate >>>` and `# <<< poolgate <<<` |
 | `<file>.poolgate-bak` | `setup` | A copy of each client file as it was before `setup` first changed it |
@@ -439,7 +452,21 @@ that exists already keeps the access rights it has.
 | `POST /enroll` | nothing, but key requests must be open | A laptop asks for a key |
 | `GET /enroll/<id>` | the request's own secret | A laptop waits for the approval |
 
-Any other path answers 404 `poolgate: no such route`.
+Each `/d/<key>/...` path above may also name one pool between the key and the rest, as in
+`POST /d/<key>/pool/<name>/v1/messages` (poolgate 0.3.0 or later). `<name>` follows the rule of
+pool names: 1 to 32 characters of `a` to `z`, `0` to `9`, `-` and `_`.
+
+- A forwarded request with a pool is served by the accounts of that pool alone, and is
+  forwarded and booked without the `/pool/<name>` segment.
+- `GET /d/<key>/pool/<name>/api/hello` answers
+  `{"ok":true,"poolgate":"<version>","key":"<key name>","pool":"<name>"}`.
+  `HEAD /d/<anything>/pool/<name>/api/hello` answers 200.
+- When the key's route does not hold the pool, that `GET` and every forwarded request answer 403
+  `poolgate: this device key's route does not include the pool "<name>"`. That answer is not a
+  failed authentication. A forwarded request refused this way is sent nowhere.
+
+Any other path answers 404 `poolgate: no such route`: an unknown path, a pool name outside the
+rule, an empty name, or a second `/pool/` segment.
 
 ### Admin listener (port 8081 by default)
 

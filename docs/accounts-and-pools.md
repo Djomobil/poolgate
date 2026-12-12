@@ -15,6 +15,7 @@ how quotas are read, and how paid API-key accounts and their caps work.
 - [The three kinds of accounts](#the-three-kinds-of-accounts)
 - [Adding an account](#adding-an-account)
 - [Pools and routes](#pools-and-routes)
+  - [One pool for one launch](#one-pool-for-one-launch)
 - [Sessions and the switch threshold](#sessions-and-the-switch-threshold)
 - [Session distribution](#session-distribution)
 - [Why an account was chosen](#why-an-account-was-chosen)
@@ -102,10 +103,12 @@ you choose otherwise. Pool names have 1 to 32 characters: lowercase letters `a` 
 `-` and `_`.
 
 A **route** is the ordered list of pools a device key may use; by default `["default"]`. Change it
-with **Route…** on the **Keys** screen. The **Pools** screen shows each pool with its accounts
+on the **Keys** screen with the edit button of the key's **Route** column, or with **Route…** next
+to the key on the **Pools** screen. The **Pools** screen shows each pool with its accounts
 and the keys whose route uses it.
 
-For each request, poolgate goes through the key's route in order:
+For each request, poolgate goes through the key's route in order (unless the request names a pool:
+see [One pool for one launch](#one-pool-for-one-launch)):
 
 1. In the first pool that has an account of the right kind **under the switch threshold**, it
    picks one of those accounts (how is the subject of the next sections).
@@ -122,10 +125,62 @@ Some uses of pools and routes:
   past the threshold.
 - **Keep a computer on some accounts.** Put the accounts a computer may use in a pool `work`, and
   route that computer's key to `["work"]` only.
+- **Keep one session on one account.** Put a dedicated account alone in a pool `redteam`, add
+  `redteam` to the key's route, and start that session with `poolgate --pool redteam claude`.
+  See [One pool for one launch](#one-pool-for-one-launch).
 
 **Priority** orders accounts inside one pool: among the accounts of a pool under the threshold,
 only those with the lowest priority number take new sessions. Give an account a higher number to
 keep it for when the others are past the threshold.
+
+### One pool for one launch
+
+Sometimes one session must run on the accounts of one pool and on no other account: for example a
+pool `redteam` that holds one account dedicated to that work. Choose the pool when you start the
+client, with `--pool` before the command:
+
+```sh
+poolgate --pool redteam claude
+poolgate --pool redteam codex
+poolgate --pool redteam run -- <command> [arguments]
+```
+
+The variable `POOLGATE_POOL` gives the pool when `--pool` is absent. The details of the launch
+are in [clients.md](clients.md#one-pool-for-one-launch).
+
+The pool must be in the route of the computer's key. Before the client starts, the launcher asks
+the server whether it is (unless `POOLGATE_URL` gives the address): a pool that is not in the
+route stops the launch, and so does a misspelled name. Without that check, the server refuses
+each request of the launch with a 403 instead. Add the pool to the route on the **Keys** screen,
+with the edit button of the key's **Route** column.
+
+The check looks at the route only: a pool of the route with no signed-in account passes it, and
+the first request then fails with `poolgate: no signed-in Claude account in pools [redteam]`.
+
+Every request of that launch is then served as if the key's route were that pool alone:
+
+- Only accounts that carry the pool serve it. No other account is ever tried, even when every
+  account of the pool is out of quota, signed out or refused by its provider.
+- The steps above apply inside the pool: an account under the switch threshold first, then
+  **Last resort**, then a 429 that says when the first account of the pool is back.
+- The errors name that pool alone, such as
+  `poolgate: every account of pools [redteam] is out of quota`.
+- Each row of the request ledger names the pool that served it, as for any request.
+
+A session on an account that also carries the chosen pool can stay there, under the usual rules
+of [Sessions and the switch threshold](#sessions-and-the-switch-threshold). A session that sat on
+an account outside the pool moves to an account of the pool at its first request with `--pool`.
+That move counts as an account switch, and the conversation starts a new prompt cache there.
+
+The route still holds the pool, so the key's ordinary sessions can reach its accounts too, as
+they reach any pool of the route. To keep an account for such launches:
+
+- put it in its own pool only, not also in a pool the key's ordinary sessions use first;
+- put that pool last in the key's route. Ordinary sessions then reach it only when every account
+  of the earlier pools is past the switch threshold.
+
+The server must run poolgate 0.3.0 or later. An older server answers the launcher's check with
+`poolgate: no such route`, and the launcher says that the server must be upgraded.
 
 ## Sessions and the switch threshold
 

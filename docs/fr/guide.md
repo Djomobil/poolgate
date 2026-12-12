@@ -311,9 +311,9 @@ Pour ajouter une clé API payante, voir la section [8](#8-comptes-payants-clé-a
 
 Un **pool** est un groupe de comptes nommé. Un compte appartient à un pool ou plusieurs. Un pool existe dès qu’un compte porte son nom, et tout nouveau compte va dans le pool `default` sauf si vous en choisissez d’autres. Il n’y a pas de bouton pour créer un pool : donnez un nouveau nom de pool à un compte, avec « Pools… » (Pools…) sur la page « Pools », ou « Modifier » sur la page « Comptes ». Un nom de pool compte 1 à 32 caractères parmi les minuscules sans accent, les chiffres, `-` et `_`.
 
-Une **route** est la liste ordonnée des pools qu’une clé d’appareil peut utiliser ; par défaut `["default"]`. Changez-la avec « Route… » (Route…) sur la page « Clés ».
+Une **route** est la liste ordonnée des pools qu’une clé d’appareil peut utiliser ; par défaut `["default"]`. Changez-la page « Clés », avec le bouton de modification de la colonne « Route », ou avec « Route… » (Route…) à côté de la clé, page « Pools ».
 
-Pour chaque nouvelle session, poolgate parcourt la route de la clé dans l’ordre :
+Pour chaque nouvelle session, poolgate parcourt la route de la clé dans l’ordre (sauf quand la requête nomme un pool : section [5.4](#54-un-pool-pour-un-lancement)) :
 
 1. Dans le premier pool qui a un compte du bon type **sous le seuil de bascule** (section [7.1](#71-sessions-seuil-de-bascule-et-cache)), il choisit un de ces comptes. Parmi eux, seuls ceux qui ont le plus petit numéro de priorité prennent les nouvelles sessions ; le mode de répartition (section [7.2](#72-les-modes-de-répartition)) départage les autres.
 2. Quand tous les comptes de tous les pools de la route ont passé le seuil, il prend le moins chargé de ceux qui restent utilisables : c’est le « Dernier recours » (Last resort).
@@ -327,6 +327,7 @@ Quelques usages :
 - **Une réserve.** Mettez un compte de rechange dans un pool `reserve`, et donnez aux clés la route `["default", "reserve"]` : la réserve ne prend des sessions que quand tous les comptes de `default` ont passé le seuil.
 - **Garder un ordinateur sur certains comptes.** Mettez les comptes qu’il peut utiliser dans un pool `work`, et routez sa clé vers `["work"]` seulement.
 - **Garder un compte pour plus tard dans un pool.** Donnez-lui un numéro de priorité plus grand que les autres : il ne prend de nouvelles sessions que quand les autres ont passé le seuil.
+- **Garder une session sur un compte.** Mettez un compte dédié seul dans un pool `redteam`, ajoutez `redteam` à la route de la clé, et lancez cette session avec `poolgate --pool redteam claude` (section [5.4](#54-un-pool-pour-un-lancement)).
 
 ### 5.2 Clés d’appareil
 
@@ -368,6 +369,36 @@ Une demande vit 10 minutes, approuvée ou non. Au plus 8 demandes attendent à l
 Les demandes ne vivent qu’en mémoire. Une clé approuvée mais jamais récupérée (ordinateur éteint, `poolgate setup` interrompu) est supprimée quand la demande expire, et à l’arrêt normal du serveur. Après un arrêt brutal (plantage, coupure de courant), une telle clé peut rester dans la liste sans que personne n’en ait le secret : supprimez-la à la main.
 
 Les recettes de [deploy/README.md](../../deploy/README.md) pour internet ne publient jamais les demandes de clé : pour un ordinateur éloigné, créez la clé à la main et envoyez-lui la commande `poolgate setup --url "…"` par un canal de confiance.
+
+### 5.4 Un pool pour un lancement
+
+Il arrive qu’une session doive tourner sur les comptes d’un seul pool, et sur aucun autre compte : par exemple un pool `redteam` qui contient un compte dédié à ce travail. Choisissez le pool au lancement du client, avec `--pool` placé avant la commande :
+
+```sh
+poolgate --pool redteam claude
+poolgate --pool redteam codex
+poolgate --pool redteam run -- <commande> [arguments]
+```
+
+La variable `POOLGATE_POOL` donne le pool quand `--pool` est absent. Le déroulement du lancement est décrit à la section [6.6](#66-lancer-les-clients).
+
+Le pool doit faire partie de la route de la clé de l’ordinateur. Avant de lancer le client, le lanceur demande au serveur s’il en fait partie (sauf quand `POOLGATE_URL` donne l’adresse) : un pool absent de la route arrête le lancement, tout comme un nom mal orthographié. Sans cette vérification, le serveur refuse chaque requête du lancement avec une erreur 403. Ajoutez le pool à la route page « Clés », avec le bouton de modification de la colonne « Route » de la clé. Cette vérification ne regarde que la route : un pool de la route sans aucun compte connecté la passe, et la première requête échoue alors avec `poolgate: no signed-in Claude account in pools [redteam]`.
+
+Chaque requête de ce lancement est ensuite servie comme si la route de la clé ne contenait que ce pool :
+
+- Seuls les comptes qui portent ce pool la servent. Aucun autre compte n’est jamais essayé, même quand tous les comptes du pool sont à court de quota, déconnectés ou refusés par leur fournisseur.
+- Les étapes de la section [5.1](#51-pools-et-routes) s’appliquent à l’intérieur du pool : un compte sous le seuil de bascule d’abord, puis le « Dernier recours », puis une erreur 429 qui dit quand le premier compte du pool revient.
+- Les erreurs ne nomment que ce pool, par exemple `poolgate: every account of pools [redteam] is out of quota`.
+- Chaque ligne de l’historique des requêtes nomme le pool qui a servi la requête, comme pour toute requête.
+
+Une session sur un compte qui porte aussi le pool choisi peut y rester, selon les règles habituelles de la section [7.1](#71-sessions-seuil-de-bascule-et-cache). Une session qui était sur un compte hors du pool passe sur un compte du pool dès sa première requête avec `--pool`. Ce passage compte comme un changement de compte, et la conversation repart avec un nouveau cache sur ce compte (section [7.1](#71-sessions-seuil-de-bascule-et-cache)).
+
+La route contient toujours le pool : les sessions ordinaires de la clé peuvent donc aussi atteindre ses comptes, comme n’importe quel pool de la route. Pour réserver un compte à ces lancements :
+
+- mettez-le dans son propre pool seulement, pas aussi dans un pool que les sessions ordinaires de la clé utilisent en premier ;
+- placez ce pool en dernier dans la route de la clé. Les sessions ordinaires ne l’atteignent alors que quand tous les comptes des pools précédents ont passé le seuil de bascule.
+
+Le serveur doit faire tourner poolgate 0.3.0 ou une version plus récente. Un serveur plus ancien répond `poolgate: no such route` à la vérification du lanceur, et le lanceur dit qu’il faut mettre le serveur à jour.
 
 ---
 
@@ -510,7 +541,7 @@ poolgate claude
 - Ils marchent même si `setup` n’a pas modifié les fichiers des clients (`--wrapper-only`) : `poolgate claude` définit `ANTHROPIC_BASE_URL` pour Claude Code, et `poolgate codex` passe le fournisseur au Codex CLI par des options `-c`.
 - Quand une variable de proxy est définie, ils ajoutent l’hôte du serveur à `NO_PROXY` pour le client.
 
-Chaque argument passe au client sans modification : `poolgate claude --continue` lance `claude --continue`. Pour cette raison, `poolgate claude --help` affiche l’aide de Claude Code ; `poolgate help claude` affiche celle de poolgate. L’entrée et les sorties standard passent telles quelles, et le code de sortie est celui du programme lancé.
+Chaque argument placé après `claude` ou `codex` passe au client sans modification : `poolgate claude --continue` lance `claude --continue`. Pour cette raison, `poolgate claude --help` affiche l’aide de Claude Code ; `poolgate help claude` affiche celle de poolgate. L’entrée et les sorties standard passent telles quelles, et le code de sortie est celui du programme lancé.
 
 `poolgate run` lance n’importe quelle commande avec deux variables : `ANTHROPIC_BASE_URL` (l’adresse de la clé) et `POOLGATE_CODEX_BASE_URL` (l’adresse de la clé suivie de `/backend-api/codex`), pour des scripts qui appellent le serveur eux-mêmes. Par exemple :
 
@@ -521,6 +552,21 @@ poolgate run -- claude -p "Résume README.md"
 Quand le `settings.json` de Claude Code désigne une autre adresse de base, que Claude Code applique par-dessus l’environnement, `poolgate claude` lui passe un fichier de réglages à lui avec `--settings`, pour que l’adresse choisie l’emporte.
 
 La variable `POOLGATE_URL`, quand elle contient l’adresse d’une clé, l’emporte sur le fichier client : les lanceurs utilisent cette adresse seule, sans vérification ni repli.
+
+**Un pool pour un lancement.** Les lanceurs ont une seule option à eux, `--pool`, placée avant la commande : `poolgate --pool redteam claude`, `poolgate --pool redteam codex`, `poolgate --pool redteam run -- <commande>`. `--pool=redteam` marche aussi. Le lancement est alors servi par ce pool de la route de la clé, et par aucun autre compte (section [5.4](#54-un-pool-pour-un-lancement)). Sans `--pool`, la variable `POOLGATE_POOL` donne le pool ; vide, elle compte comme absente. `--pool` l’emporte sur la variable. Sans l’un ni l’autre, rien ne change.
+
+Placé après la commande, `--pool` n’est pas cette option : `poolgate claude --pool x` passe `--pool x` à Claude Code, comme tout autre argument. Devant une autre commande, `--pool` est refusé avec `poolgate: --pool goes with claude, codex and run`, et les autres commandes ne se servent pas de `POOLGATE_POOL`.
+
+Un lancement avec un pool se déroule ainsi :
+
+1. Le nom est vérifié sur l’ordinateur d’abord, avant tout contact avec le serveur. Un nom de pool compte 1 à 32 caractères : `a` à `z`, `0` à `9`, `-` et `_`.
+2. Le lanceur choisit l’adresse du serveur comme d’habitude (section [6.7](#67-plusieurs-adresses-pour-un-serveur)).
+3. Il demande à cette adresse si la route de la clé contient le pool, `GET <adresse>/d/<clé>/pool/<nom>/api/hello`, en attendant 2 secondes au plus. Il s’arrête si le pool n’est pas dans la route, si la réponse ne nomme pas le pool, ou si le serveur, plus ancien que poolgate 0.3.0, ne sert pas de pool choisi au lancement.
+4. Il affiche `poolgate: this launch uses the pool "<name>" only` et lance le client avec le pool dans son adresse de base, `<adresse>/d/<clé>/pool/<nom>` : `poolgate claude` met `ANTHROPIC_BASE_URL` à cette adresse ; `poolgate codex` passe `<adresse>/d/<clé>/pool/<nom>/backend-api/codex` par des options `-c`, puisque `config.toml` contient l’adresse sans le pool ; `poolgate run` met `ANTHROPIC_BASE_URL` à cette adresse et `POOLGATE_CODEX_BASE_URL` à cette adresse suivie de `/backend-api/codex`.
+
+Un lancement avec un pool ne démarre jamais le client avec la connexion propre à l’ordinateur : quand aucun serveur ne répond, il s’arrête, même après `poolgate setup --if-down direct`. Avec `POOLGATE_URL`, le lanceur utilise cette adresse sans rien lui demander, comme d’habitude, et met quand même le pool dans l’adresse de base.
+
+Quand `setup` a mis `env.ANTHROPIC_BASE_URL` dans le `settings.json` de Claude Code, cette adresse n’a pas de pool : `poolgate claude` passe donc son propre fichier de réglages avec `--settings` à chaque lancement avec un pool, et un `--settings` parmi vos propres arguments est alors refusé (section [12.3](#123-dans-les-commandes-de-lordinateur)).
 
 ### 6.7 Plusieurs adresses pour un serveur
 
@@ -569,7 +615,7 @@ Sur un réseau qui n’est pas le vôtre, une adresse privée en `http://` comme
 Quand aucune adresse ne répond, les lanceurs font ce que dit `--if-down` :
 
 - `stop`, le défaut : ils s’arrêtent et listent chaque adresse avec sa réponse. Rien n’atteint le fournisseur.
-- `direct` : ils lancent le client sans poolgate, avec la connexion propre à l’ordinateur, et le disent : `poolgate: no poolgate server answered (<addresses>); Claude Code starts on this computer's own sign-in`. Le client parle alors directement à son fournisseur. Il faut pour cela que le client soit connecté sur l’ordinateur lui-même.
+- `direct` : ils lancent le client sans poolgate, avec la connexion propre à l’ordinateur, et le disent : `poolgate: no poolgate server answered (<addresses>); Claude Code starts on this computer's own sign-in`. Le client parle alors directement à son fournisseur. Il faut pour cela que le client soit connecté sur l’ordinateur lui-même. Un lancement avec un pool ne le fait jamais : il s’arrête (section [6.6](#66-lancer-les-clients)).
 
 Pour lancer le client avec la connexion de l’ordinateur quand aucun serveur ne répond :
 
@@ -843,6 +889,7 @@ Cette partie résume ce qu’on règle le plus souvent. La liste complète de ch
 | `poolgate setup` | chaque ordinateur | dirige Claude Code et le Codex CLI vers le serveur ; `--undo` remet tout |
 | `poolgate claude`, `poolgate codex` | chaque ordinateur | lance Claude Code ou le Codex CLI à travers poolgate |
 | `poolgate run -- <COMMANDE>` | chaque ordinateur | lance une commande avec l’environnement de poolgate |
+| `poolgate --pool <NOM> claude`, `codex` ou `run -- <COMMANDE>` | chaque ordinateur | comme ci-dessus, servi par ce seul pool de la route de la clé (section [5.4](#54-un-pool-pour-un-lancement)) ; le serveur doit avoir poolgate 0.3.0 ou plus récent |
 | `poolgate doctor` | chaque ordinateur | vérifie l’installation de l’ordinateur ; ne change rien |
 | `poolgate update` | tout ordinateur dont le programme vient d’une version publiée | met le programme à jour vers la dernière version, après avoir vérifié sa somme SHA-256 publiée ; `--check` dit seulement s’il en existe une plus récente |
 | `poolgate --version`, `poolgate help <COMMANDE>` | partout | la version, l’aide d’une commande |
@@ -887,6 +934,7 @@ Page « Réglages » ; ils s’appliquent tout de suite, survivent à un redéma
 | Variable | Rôle |
 |---|---|
 | `POOLGATE_URL` | l’adresse d’une clé ; quand elle est définie, elle l’emporte sur le fichier client, sans vérification ni repli |
+| `POOLGATE_POOL` | le pool qui sert un lancement de `poolgate claude`, `poolgate codex` ou `poolgate run` sans `--pool`. Seule une valeur vide compte comme absente ; les espaces ne sont pas retirés, et une valeur faite d’espaces est refusée comme nom de pool. Les autres commandes ne s’en servent pas |
 | `POOLGATE_CLIENT_DIR` | dossier des fichiers client de poolgate, à la place de `%APPDATA%\poolgate` ou `~/.config/poolgate` |
 | `CLAUDE_CONFIG_DIR` | dossier de configuration de Claude Code, par défaut `~/.claude` |
 | `CODEX_HOME` | dossier de configuration du Codex CLI, par défaut `~/.codex` |
@@ -906,7 +954,7 @@ Sur le serveur, dans le dossier de données :
 
 Sous Linux et macOS, `master.key`, `admin-token.txt`, les sauvegardes, une base que poolgate crée et la copie faite avant une mise à niveau du schéma ne sont lisibles que par leur propriétaire ; sous Windows, leur liste d’accès est limitée à l’utilisateur courant, à SYSTEM et aux Administrateurs. Une base qui existe déjà garde les droits qu’elle a.
 
-Sur chaque ordinateur, dans le dossier client : `client.json` (écrit par `setup`), `launch-state.json` (l’adresse qui a répondu en dernier) et `claude-settings-<…>.json` (écrits par `poolgate claude` quand il faut passer `--settings` à Claude Code, un par adresse de serveur).
+Sur chaque ordinateur, dans le dossier client : `client.json` (écrit par `setup`), `launch-state.json` (l’adresse qui a répondu en dernier) et `claude-settings-<…>.json` (écrits par `poolgate claude` quand il faut passer `--settings` à Claude Code, un par adresse de serveur, plus un par pool choisi au lancement à cette adresse).
 
 ### 9.6 Quelques limites fixes
 
@@ -1065,7 +1113,7 @@ Quand `poolgate codex` passe par une autre adresse que celle du bloc de `config.
 
 poolgate transmet une requête dans le format où le client l’a envoyée, sans rien traduire. Il change ceci, et rien d’autre :
 
-- **L’adresse.** Le préfixe `/d/<clé>` est retiré ; le reste du chemin et les paramètres sont ajoutés à l’adresse de base du compte qui sert la requête (pour un compte à clé API, son « Adresse de base » (Base URL)). La méthode ne change pas.
+- **L’adresse.** Le préfixe `/d/<clé>` est retiré, avec le segment `/pool/<nom>` qui le suit quand le chemin nomme un pool ; le reste du chemin et les paramètres sont ajoutés à l’adresse de base du compte qui sert la requête (pour un compte à clé API, son « Adresse de base » (Base URL)). La méthode ne change pas.
 - **L’identifiant de connexion.** Les en-têtes `Authorization`, `x-api-key`, `Cookie` et `Proxy-Authorization` du client sont retirés, et l’identifiant de connexion du compte qui sert la requête est posé à leur place.
 - **L’identifiant du compte.** Une requête nomme le compte pour lequel elle est envoyée. Pour un abonnement Claude, Claude Code écrit un identifiant de compte dans `metadata.user_id`, dans le corps. Quand ce champ le porte sous sa forme JSON (`"account_uuid":"<uuid>"`), poolgate y écrit celui du compte qui sert la requête, sans toucher à aucun autre octet du corps ; un `metadata.user_id` sous une autre forme part tel quel. Pour ChatGPT, poolgate pose l’en-tête `chatgpt-account-id` du compte qui sert la requête.
 - **Les en-têtes de transport.** Les en-têtes qui décrivent une connexion (`Connection` et tout en-tête qu’il nomme, `Host`, `Content-Length`, `Transfer-Encoding` et semblables) et ceux qu’un proxy ou un CDN placé devant poolgate ajoute (`X-Forwarded-*`, `Forwarded`, `Via`, `X-Real-IP`, `CF-*`, `Tailscale-User-*` et semblables) ne sont pas transmis. `Accept-Encoding` vaut `identity`, parce que poolgate lit le nombre de tokens dans la réponse au passage, et une requête sans en-tête `Accept` reçoit `Accept: */*` du client HTTP de poolgate.
@@ -1288,7 +1336,8 @@ Ces réponses viennent de l’écoute des appareils. Claude Code les montre comm
 | `poolgate: unknown or disabled device key` | 400 | La clé de l’adresse est inconnue, désactivée, supprimée, ou son secret a été renouvelé. Vérifiez la clé page « Clés » ; si elle a été renouvelée ou supprimée, refaites `poolgate setup --url "..."` avec la nouvelle adresse, ou `poolgate setup --server`. Une clé fausse compte pour le blocage de l’adresse ; le bon secret d’une clé désactivée, non |
 | `poolgate: this device key is not accepted from this address` | 403 | La clé a des « Sources autorisées » et l’adresse de l’ordinateur n’en fait pas partie. Ajoutez-la, ou videz la liste. Derrière un proxy, l’adresse vue peut être celle du proxy (section [10.5](#105-proxys-inverses-et-proxys-de-confiance)) |
 | `poolgate: too many failed authentications from this address; try again later` | 429 | Dix échecs d’authentification depuis cette adresse en 60 secondes : elle est refusée 60 secondes, même avec une clé valable. Attendez, puis corrigez la clé sur l’ordinateur. Si plusieurs ordinateurs passent par un même proxy, déclarez-le avec `--trusted-proxy` |
-| `poolgate: no such route` | 404 | Le chemin après `/d/<clé>/` n’est pas servi. L’adresse de la clé se termine par la clé, sans rien derrière ; celle du Codex CLI y ajoute `/backend-api/codex` |
+| `poolgate: no such route` | 404 | Le chemin après `/d/<clé>/` n’est pas servi. L’adresse de la clé se termine par la clé, sans rien derrière ; celle du Codex CLI y ajoute `/backend-api/codex`. Entre la clé et ce chemin, seul un pool est accepté, `/pool/<nom>/`, avec un nom de 1 à 32 caractères parmi `a` à `z`, `0` à `9`, `-` et `_` : pour un lancement avec un pool, utilisez `poolgate --pool <nom>`, qui construit l’adresse. Un serveur plus ancien que poolgate 0.3.0 répond ceci à tout chemin avec un pool |
+| `poolgate: this device key's route does not include the pool "<name>"` | 403 | La requête nomme un pool (`/d/<clé>/pool/<nom>/...`, comme l’écrit `poolgate --pool`) qui n’est pas dans la route de la clé, ou dont le nom est mal orthographié. Rien n’a été envoyé à un compte, et ce refus ne compte pas pour le blocage. Ajoutez le pool à la route de la clé page « Clés », ou lancez le client avec un pool de sa route (section [5.4](#54-un-pool-pour-un-lancement)) |
 | `poolgate: too many requests in flight for this key` | 429 | La clé a déjà autant de requêtes en cours que permis (64 par défaut, ou ses « Requêtes simultanées »). Relevez la limite de la clé, ou `--key-in-flight` |
 | `poolgate: this device key is limited to N requests per minute` | 429 | La limite « Requêtes par minute » de la clé est atteinte. Attendez le délai de `Retry-After`, ou relevez la limite |
 | `poolgate: this device key has used its N tokens for today; the count starts again at 00:00 UTC` | 429 | La limite « Tokens par jour » est atteinte. Attendez 00:00 UTC, ou relevez la limite |
@@ -1296,8 +1345,8 @@ Ces réponses viennent de l’écoute des appareils. Claude Code les montre comm
 | `poolgate: the request body did not arrive in time` | 408 | Le corps s’est interrompu plus de 60 secondes, ou a mis plus de 10 minutes en tout : réseau lent ou coupé sur le chemin |
 | `poolgate: request body is larger than 64 MiB` | 413 | Requête trop grosse. Commencez une nouvelle conversation, ou compactez celle-ci |
 | `poolgate: request body could not be read` | 400 | La connexion s’est coupée pendant l’envoi. Réessayez |
-| `poolgate: no signed-in Claude account in pools [<pools>]` | 503 | Aucun compte de la route ne peut servir ce type de requête : tous les comptes Claude de ces pools sont déconnectés ou désactivés, ou il n’y en a pas. `ChatGPT` remplace `Claude` pour une requête du Codex CLI. Reconnectez ou ajoutez un compte. Si le message continue par `; Claude accounts are signed in in pools [<others>]: add one of them to this device key's route`, des comptes existent dans des pools que la clé n’utilise pas : ajoutez un de ces pools à sa route |
-| `poolgate: every account of pools [<pools>] is out of quota; the first one is back at <time>` | 429 | Chaque compte de la route a atteint une limite de son abonnement ; l’heure (UTC) est celle du premier retour. Sans heure, aucun compte n’a dit quand il revient. Attendez, ajoutez un compte à la route, ou autorisez un compte payant pour la clé |
+| `poolgate: no signed-in Claude account in pools [<pools>]` | 503 | Aucun compte de la route ne peut servir ce type de requête : tous les comptes Claude de ces pools sont déconnectés ou désactivés, ou il n’y en a pas. `ChatGPT` remplace `Claude` pour une requête du Codex CLI. Reconnectez ou ajoutez un compte. Si le message continue par `; Claude accounts are signed in in pools [<others>]: add one of them to this device key's route`, des comptes existent dans des pools que la clé n’utilise pas : ajoutez un de ces pools à sa route. Pour un lancement avec un pool (`poolgate --pool <nom>`), le message ne nomme que ce pool et ne continue jamais par d’autres pools : connectez un compte de ce pool, ou donnez ce pool à un compte connecté. La vérification du lanceur ne voit pas ce cas, car elle ne regarde que la route |
+| `poolgate: every account of pools [<pools>] is out of quota; the first one is back at <time>` | 429 | Chaque compte de la route a atteint une limite de son abonnement ; l’heure (UTC) est celle du premier retour. Sans heure, aucun compte n’a dit quand il revient. Attendez, ajoutez un compte à la route, ou autorisez un compte payant pour la clé. Pour un lancement avec un pool, `<pools>` ne contient que ce pool, et aucun compte hors de lui n’est essayé : attendez, ajoutez un compte à ce pool, ou lancez le client sans `--pool` |
 | `poolgate: daily spend limit reached (account)` | 429 | Seuls des comptes payants pouvaient servir, et ils ont atteint leur « Plafond quotidien ». Avec `(key)`, c’est le « Plafond quotidien de la clé ». Tous deux repartent à 00:00 UTC |
 | `poolgate: the upstream refused every account tried in pools [<pools>]` | 502 | Le fournisseur a refusé chaque compte essayé : connexion refusée, compte suspendu ou à vérifier, clé API refusée ou sans crédit. La page « Comptes » montre l’état de chaque compte et la réponse du fournisseur |
 | `poolgate: no account could be reached (<reason>)` | 502 | poolgate n’a obtenu aucune réponse du fournisseur : pas d’accès à internet, problème DNS ou TLS, ou fournisseur en panne. La raison dit lequel |
@@ -1330,14 +1379,21 @@ Les messages de `poolgate setup --server` commencent par `poolgate setup: ` et s
 |---|---|
 | ``poolgate: no device URL: run `poolgate setup` first, or set POOLGATE_URL`` | `poolgate claude`, `codex` ou `run` n’a trouvé aucun fichier client. Lancez `poolgate setup` |
 | `POOLGATE_URL is not a valid device URL: <why>` | La variable `POOLGATE_URL` est définie mais n’a pas la forme `http://<serveur>:8080/d/<clé>`. Corrigez-la ou supprimez-la : elle l’emporte sur le fichier client |
-| `poolgate: no poolgate server answered:` | Suivi d’une ligne par adresse avec sa réponse : aucune adresse n’a répondu, chacune ayant eu 2 secondes au plus. `the server cannot be reached: ...` : serveur arrêté, ou ordinateur hors du réseau qui le joint (réseau local, VPN). `this is the address of the poolgate web UI ...` : l’adresse vise le port 8081. `the server answered HTTP <n>` : autre chose répond à cette adresse, par exemple un proxy sans route vers poolgate (502). `something answers HTTP 200 there, but not as poolgate does ...` : un autre serveur web, ou la page de connexion d’un réseau d’hôtel ou de café, répond à cette adresse ; connectez-vous à ce réseau ou utilisez une autre adresse. Démarrez le serveur ou rejoignez son réseau ; `poolgate setup --add-address` ajoute une autre adresse du même serveur |
+| `poolgate: no poolgate server answered:` | Suivi d’une ligne par adresse avec sa réponse : aucune adresse n’a répondu, chacune ayant eu 2 secondes au plus. `the server cannot be reached: ...` : serveur arrêté, ou ordinateur hors du réseau qui le joint (réseau local, VPN). `this is the address of the poolgate web UI ...` : l’adresse vise le port 8081. `the server answered HTTP <n>` : autre chose répond à cette adresse, par exemple un proxy sans route vers poolgate (502). `something answers HTTP 200 there, but not as poolgate does ...` : un autre serveur web, ou la page de connexion d’un réseau d’hôtel ou de café, répond à cette adresse ; connectez-vous à ce réseau ou utilisez une autre adresse. Démarrez le serveur ou rejoignez son réseau ; `poolgate setup --add-address` ajoute une autre adresse du même serveur. Pour un lancement avec un pool, le message se termine par `a launch with a pool never falls back to this computer's own sign-in.`, quel que soit `--if-down` : démarrez le serveur, rejoignez son réseau, ou lancez le client sans `--pool` |
 | `poolgate: no poolgate server answered (<addresses>); Claude Code starts on this computer's own sign-in` | Avec `--if-down direct` : aucune adresse n’a répondu, et le client démarre sans poolgate, avec la connexion de l’ordinateur, qui doit exister |
 | `poolgate: <address>: the server does not know this key or it is disabled` | Une adresse a répondu, et son serveur ne connaît pas la clé. Les lanceurs s’arrêtent aussitôt, sans autre adresse ni connexion directe. Remède : comme pour `unknown or disabled device key` |
 | `poolgate: <address>: the server refuses this key from here (HTTP 403): ...` | Le serveur refuse la clé depuis l’adresse de cet ordinateur (sources autorisées, ou blocage). Les lanceurs essaient les autres adresses, mais ne passent jamais à la connexion directe après une telle réponse |
 | `poolgate: using the poolgate server at <address>` | Pas une erreur : la première adresse n’a pas répondu et une autre, si. La prochaine fois, celle-ci est essayée en premier |
+| `poolgate: --pool goes with claude, codex and run` | `--pool` a été donné devant une autre commande, par exemple `poolgate --pool redteam doctor`. Seuls les lanceurs le prennent : retirez-le de cette commande |
+| `poolgate: --pool must name a pool of 1 to 32 characters: a to z, 0 to 9, - and _` | Le nom donné avec `--pool` ne respecte pas la règle des noms de pool. Le message nomme `POOLGATE_POOL` à la place de `--pool` quand le nom vient de cette variable. Rien n’a été contacté. Corrigez le nom, ou videz `POOLGATE_POOL`. Les noms de pool sont en minuscules : `redteam`, pas `RedTeam` |
+| `poolgate: <address>: this device key's route does not include the pool "<name>"; add the pool to this key's route on the Keys screen of the poolgate web UI, with the edit button of the Route column` | Le serveur a répondu que la route de la clé ne contient pas ce pool, ou le nom est mal orthographié. Le client n’a pas été lancé. Page « Clés », ajoutez le pool à la route de la clé avec le bouton de modification de sa colonne « Route », ou vérifiez le nom page « Pools » |
+| `poolgate: <address>: this poolgate server does not serve a pool chosen at launch: it must be upgraded` | Le serveur a répondu `poolgate: no such route` à la vérification du pool : sa version est plus ancienne que poolgate 0.3.0. Mettez le serveur à jour (section [11.5](#115-mettre-à-jour)), ou lancez le client sans `--pool` |
+| `poolgate: <address>: asked about the pool "<name>", the server answered without naming it: nothing says this launch would be served by that pool alone` | La réponse à la vérification du pool est un « hello » de poolgate qui ne nomme pas le pool : ce qui a répondu n’a pas lu le pool dans l’adresse. Le client n’a pas été lancé, car ses requêtes pourraient alors être servies par toute la route de la clé. Cause habituelle : un reverse proxy qui réécrit le chemin entre l’ordinateur et le serveur ; il doit transmettre `/d/<clé>/pool/<nom>/...` tel quel |
+| `poolgate: <address>: asked about the pool "<name>", <answer>` | L’adresse choisie pour le lancement a donné une autre réponse à la vérification du pool. `<answer>` est formulé comme dans `no poolgate server answered` ci-dessus, par exemple `the server answered HTTP 502`, ou `the server refuses this key from here (HTTP 403): ...`. Le client n’a pas été lancé. Corrigez la cause nommée, puis relancez |
+| `poolgate: this launch uses the pool "<name>" only` | Pas une erreur : le lancement a reçu `--pool` ou `POOLGATE_POOL`, et chaque requête du client va aux seuls comptes de ce pool (section [5.4](#54-un-pool-pour-un-lancement)) |
 | ``poolgate: `claude` (Claude Code) was not found on PATH`` | Claude Code n’est pas installé, ou pas dans le `PATH`. Installez-le, puis ouvrez un nouveau terminal. Même message avec `codex` pour `poolgate codex` |
 | `poolgate run: <command> was not found` | La commande après `--` n’est pas dans le `PATH` |
-| `poolgate: <settings.json> sets env.ANTHROPIC_BASE_URL ... and the arguments already hold --settings` | Le `settings.json` de Claude Code désigne une adresse que ce lancement n’utilise pas, et vos arguments contiennent déjà `--settings`, que `poolgate claude` utiliserait pour l’emporter. `to this computer's first poolgate address` : la première adresse n’a pas répondu ; retirez `--settings` des arguments, ou mettez `env.ANTHROPIC_BASE_URL` dans le fichier qu’ils désignent. `to another address` : retirez `--settings`, ou `env.ANTHROPIC_BASE_URL` de ce fichier. `cannot be read with certainty` : le fichier ne se lit pas en JSON ; retirez `--settings`, ou corrigez-le |
+| `poolgate: <settings.json> sets env.ANTHROPIC_BASE_URL ... and the arguments already hold --settings` | Le `settings.json` de Claude Code désigne une adresse que ce lancement n’utilise pas, et vos arguments contiennent déjà `--settings`, que `poolgate claude` utiliserait pour l’emporter. `to this computer's first poolgate address` : la première adresse n’a pas répondu ; retirez `--settings` des arguments, ou mettez `env.ANTHROPIC_BASE_URL` dans le fichier qu’ils désignent. Si la fin dit `this launch uses the pool "<name>" of the poolgate server at <address> instead`, le lancement a un pool (`--pool` ou `POOLGATE_POOL`), et son adresse n’est pas celle que `setup` a écrite : mêmes remèdes, ou lancez le client sans pool. `to another address` : retirez `--settings`, ou `env.ANTHROPIC_BASE_URL` de ce fichier. `cannot be read with certainty` : le fichier ne se lit pas en JSON ; retirez `--settings`, ou corrigez-le |
 | `poolgate setup: nothing was written: add --yes to apply without a terminal` | `setup` tourne sans terminal et ne peut pas demander confirmation. Ajoutez `--yes`, après un `--dry-run` si vous voulez voir les changements |
 | `poolgate setup: no device URL: pass --url "http://<server>:8080/d/<key>" ...` | `setup` tourne sans terminal et sans adresse. Donnez `--url`, ou `--server http://<serveur>:8080` pour une demande de clé, et `--yes` |
 | `... is an http:// address of a host that is not on this machine or a private network: the device key, which travels in the URL, would cross the network in clear ...` | L’adresse est en `http://` vers une machine publique : la clé passerait en clair. Utilisez l’adresse `https://` d’un proxy inverse, ou `--insecure-http` si tout le réseau sur le chemin est à vous |

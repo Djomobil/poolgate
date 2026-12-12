@@ -47,7 +47,8 @@ either: an API gateway does that job.
 - **It chooses an account for each session.** Accounts are grouped in pools, and each key has
   a route: the pools it may use, in order. Four distribution modes (Packed, Even, Round robin,
   Adaptive) decide where a new session goes. A conversation then stays on its account while
-  that account has room, so that the prompt cache built there keeps being used.
+  that account has room, so that the prompt cache built there keeps being used. One launch can
+  also be kept on a single pool of the route, `poolgate --pool <name> claude`.
 - **It moves on when a quota runs out.** When an account reaches the switch threshold (95% of
   one of its quota windows by default), new requests go to another account of the pool that
   still has room. When every account of a route is out of quota, the client gets a 429 that
@@ -305,8 +306,9 @@ Started as plain `claude` or `codex`, the clients fail to connect until the serv
 because their own files hold the gateway's address. Started as `poolgate claude` or
 `poolgate codex`, they first try every address saved for the server, then stop and say which
 ones they tried. After `poolgate setup --if-down direct`, they start the client on the
-computer's own sign-in instead, which talks to its vendor directly. `poolgate setup --undo`
-takes the gateway out of a computer's configuration altogether.
+computer's own sign-in instead, which talks to its vendor directly, except for a launch with a
+pool (`poolgate --pool`), which stops. `poolgate setup --undo` takes the gateway out of a
+computer's configuration altogether.
 
 ### What happens when an account runs out of quota?
 
@@ -314,7 +316,9 @@ New requests go to another account of the pools in the key's route, and a conver
 has to change account starts a new prompt cache there. When every account of the route is
 out, the client gets a 429 from poolgate that names the time the first one is back, when
 that time is known. An API-key account takes over only for the keys you allowed to use paid
-accounts.
+accounts. A launch with `--pool` stays on that pool: its requests get the 429 when that pool's
+accounts are out (see
+[accounts-and-pools.md](docs/accounts-and-pools.md#one-pool-for-one-launch)).
 
 ## Documentation
 

@@ -1554,6 +1554,16 @@ async fn a_device_request_to_an_unserved_path_logs_one_line() {
     );
     assert!(!line.contains("secret") && !line.contains(&presented) && !line.contains(&key_id), "{line}");
 
+    // A pool segment that is no pool name is logged with the path, which shows why.
+    let (_, other) = env.key("other-laptop", None, &["default"]).await;
+    let r = env.http.post(env.data(&format!("/d/{other}/pool/Unserved-Pool-Log/v1/messages"))).send().await.unwrap();
+    assert_eq!(r.status(), StatusCode::NOT_FOUND);
+    let text = logs.text();
+    let lines: Vec<&str> = text.lines().filter(|l| l.contains("Unserved-Pool-Log")).collect();
+    assert_eq!(lines.len(), 1, "{text}");
+    assert!(lines[0].contains("/pool/Unserved-Pool-Log/v1/messages"), "{}", lines[0]);
+    assert!(!lines[0].contains(&other), "{}", lines[0]);
+
     // A key that keeps asking: a few lines within the minute, then one that says so.
     for _ in 0..30 {
         let r = env.http.get(env.data(&format!("/d/{presented}/v1/unserved-path-flood"))).send().await.unwrap();

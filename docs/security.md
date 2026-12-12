@@ -251,7 +251,8 @@ vendor's service.
 poolgate forwards a request in the format the client sent it, and translates nothing. It changes
 this, and nothing else:
 
-- **The address.** The `/d/<key>` prefix is removed, and the rest of the path and the query are
+- **The address.** The `/d/<key>` prefix is removed, with the `/pool/<name>` segment after it when
+  the path names a pool, and the rest of the path and the query are
   appended to the base address of the account that serves the request (for an API-key account,
   its **Base URL**). The method is not changed.
 - **The credentials.** The client's own `Authorization`, `x-api-key`, `Cookie` and

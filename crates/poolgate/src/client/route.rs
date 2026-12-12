@@ -7,13 +7,15 @@
 //! one that answered at the last launch comes first, then the others in their order. The
 //! order alone decides which answer is used, and only an answer that is poolgate's and names
 //! the key counts. A server that answers that it does not know the key ends the launch: a key
-//! deleted or switched off never falls back to anything.
+//! deleted or switched off never falls back to anything. A launch served by one pool is then
+//! checked with `/pool/<pool>/api/hello` at the address picked, and never starts on the
+//! computer's own sign-in.
 
 use std::process::ExitCode;
 use std::time::Duration;
 
 use super::device::DeviceUrl;
-use super::hello::{Hello, hello_all};
+use super::hello::{Hello, PoolHello, hello_all, pool_hello};
 use super::{Addresses, Ctx, IfDown, record};
 
 /// How long one address may take to answer at launch. A refused connection fails at once on
@@ -93,16 +95,28 @@ pub(super) fn addresses(ctx: &Ctx) -> Result<Addresses, ExitCode> {
 
 /// Picks the address of `addresses` for a launcher and says on standard error what it did
 /// when that is not the plain case. `direct_tail` ends the line printed when no server
-/// answers and the client starts on its own sign-in. Returns the exit code after saying why
-/// nothing starts.
-pub(super) fn pick(ctx: &Ctx, addresses: Addresses, direct_tail: &str) -> Result<Route, ExitCode> {
+/// answers and the client starts on its own sign-in. A launch served by `pool` alone never
+/// starts on that sign-in, and the address picked must answer that the key's route holds
+/// the pool; `POOLGATE_URL` is used without either check. Returns the exit code after
+/// saying why nothing starts.
+pub(super) fn pick(ctx: &Ctx, addresses: Addresses, direct_tail: &str, pool: Option<&str>) -> Result<Route, ExitCode> {
+    if addresses.from_var {
+        return Ok(Route::Server(addresses.all[0].clone()));
+    }
+    let route = pick_checked(ctx, addresses, direct_tail, pool.is_some())?;
+    match (&route, pool) {
+        (Route::Server(device), Some(pool)) => check_pool(device, pool).map(|()| route),
+        _ => Ok(route),
+    }
+}
+
+/// `pick` once `POOLGATE_URL` is ruled out, without the pool check; `no_direct` keeps the
+/// client off this computer's own sign-in.
+fn pick_checked(ctx: &Ctx, addresses: Addresses, direct_tail: &str, no_direct: bool) -> Result<Route, ExitCode> {
     let fail = |text: String| {
         eprintln!("{text}");
         ExitCode::FAILURE
     };
-    if addresses.from_var {
-        return Ok(Route::Server(addresses.all[0].clone()));
-    }
     let dir = ctx.client_dir.as_deref();
     let state = dir.map(record::load_state).unwrap_or_default();
     let order = order(&addresses.all, state.last_answered.as_deref());
@@ -124,7 +138,7 @@ pub(super) fn pick(ctx: &Ctx, addresses: Addresses, direct_tail: &str) -> Result
         Verdict::UnknownKey(place) | Verdict::Refused(place) => {
             Err(fail(format!("poolgate: {}: {}", origin(place), answers[place].describe())))
         }
-        Verdict::Down if addresses.if_down == IfDown::Direct => {
+        Verdict::Down if addresses.if_down == IfDown::Direct && !no_direct => {
             let tried: Vec<String> = (0..answers.len()).map(origin).collect();
             eprintln!("poolgate: no poolgate server answered ({}); {direct_tail}", tried.join(", "));
             Ok(Route::Direct)
@@ -134,13 +148,43 @@ pub(super) fn pick(ctx: &Ctx, addresses: Addresses, direct_tail: &str) -> Result
             for (place, answer) in answers.iter().enumerate() {
                 text.push_str(&format!("\n  {}: {}", origin(place), answer.describe()));
             }
-            text.push_str(
+            text.push_str(if no_direct {
+                "\n`poolgate doctor` checks this computer's set-up; a launch with a pool never falls back to this \
+                 computer's own sign-in."
+            } else {
                 "\n`poolgate doctor` checks this computer's set-up; with `poolgate setup --if-down direct`, the \
-                 launchers start the client on this computer's own sign-in when no server answers.",
-            );
+                 launchers start the client on this computer's own sign-in when no server answers."
+            });
             Err(fail(text))
         }
     }
+}
+
+/// Asks the server at `device` whether the key's route holds `pool`, waiting as long as for
+/// an address at launch. Returns the exit code after saying why the launch stops.
+fn check_pool(device: &DeviceUrl, pool: &str) -> Result<(), ExitCode> {
+    let origin = device.origin();
+    let text = match pool_hello(device, pool, LAUNCH_WAIT) {
+        PoolHello::InRoute => return Ok(()),
+        PoolHello::NotInRoute(message) => format!(
+            "poolgate: {origin}: {message}; add the pool to this key's route on the Keys screen of the poolgate web \
+             UI, with the edit button of the Route column"
+        ),
+        PoolHello::Unnamed => format!(
+            "poolgate: {origin}: asked about the pool \"{pool}\", the server answered without naming it: nothing \
+             says this launch would be served by that pool alone"
+        ),
+        PoolHello::NoRoute => {
+            format!(
+                "poolgate: {origin}: this poolgate server does not serve a pool chosen at launch: it must be upgraded"
+            )
+        }
+        PoolHello::Other(answer) => {
+            format!("poolgate: {origin}: asked about the pool \"{pool}\", {}", answer.describe())
+        }
+    };
+    eprintln!("{text}");
+    Err(ExitCode::FAILURE)
 }
 
 #[cfg(test)]

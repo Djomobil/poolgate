@@ -102,6 +102,20 @@ impl DeviceUrl {
         format!("{}/backend-api/codex", self.full())
     }
 
+    /// The base URL a launch gives Claude Code: the device URL, followed by `/pool/<pool>`
+    /// when the launch is served by that pool alone. Key included, like `full`.
+    pub fn client_base(&self, pool: Option<&str>) -> String {
+        match pool {
+            Some(pool) => format!("{}/pool/{pool}", self.full()),
+            None => self.full(),
+        }
+    }
+
+    /// `<client_base>/backend-api/codex`, the Codex CLI's base URL for that launch.
+    pub fn codex_client_base(&self, pool: Option<&str>) -> String {
+        format!("{}/backend-api/codex", self.client_base(pool))
+    }
+
     /// The id part of the key, before the dot: it names the key, not its secret.
     pub fn key_id(&self) -> &str {
         self.presented.split_once('.').map_or(self.presented.as_str(), |(id, _)| id)
@@ -199,6 +213,18 @@ mod tests {
         let v6 = DeviceUrl::parse(&format!("https://[::1]/d/{KEY}")).unwrap();
         assert_eq!(v6.host(), "::1");
         assert_eq!(v6.full(), format!("https://[::1]/d/{KEY}"));
+    }
+
+    #[test]
+    fn a_pool_goes_between_the_device_url_and_the_codex_path() {
+        let d = DeviceUrl::parse(&format!("http://h:8080/d/{KEY}")).unwrap();
+        assert_eq!(d.client_base(None), d.full());
+        assert_eq!(d.codex_client_base(None), d.codex_base());
+        assert_eq!(d.client_base(Some("redteam")), format!("http://h:8080/d/{KEY}/pool/redteam"));
+        assert_eq!(
+            d.codex_client_base(Some("redteam")),
+            format!("http://h:8080/d/{KEY}/pool/redteam/backend-api/codex")
+        );
     }
 
     #[test]

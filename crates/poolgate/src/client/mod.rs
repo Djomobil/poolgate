@@ -125,6 +125,10 @@ const URL_VAR: &str = "POOLGATE_URL";
 const CLIENT_DIR_VAR: &str = "POOLGATE_CLIENT_DIR";
 /// Variable `poolgate run` sets to the Codex base URL.
 const CODEX_BASE_VAR: &str = "POOLGATE_CODEX_BASE_URL";
+/// Variable that names the pool a launch is served by when `--pool` is not given.
+const POOL_VAR: &str = "POOLGATE_POOL";
+/// The option of `poolgate` that names the pool a launch is served by.
+const POOL_OPTION: &str = "--pool";
 
 /// What the laptop commands read from the process environment.
 #[derive(Debug, Clone, Default)]
@@ -139,6 +143,8 @@ struct Ctx {
     pathext: Option<OsString>,
     /// `POOLGATE_URL`, when set and not empty.
     url_var: Option<String>,
+    /// `POOLGATE_POOL`, when set and not empty; only the launchers use it.
+    pool_var: Option<String>,
     /// A proxy variable with a value is set.
     proxy_set: bool,
     /// `NO_PROXY`, else `no_proxy`.
@@ -182,10 +188,28 @@ impl Ctx {
             path: var("PATH"),
             pathext: var("PATHEXT"),
             url_var: var(URL_VAR).map(|v| v.to_string_lossy().into_owned()),
+            pool_var: var(POOL_VAR).map(|v| v.to_string_lossy().into_owned()),
             proxy_set,
             no_proxy,
             interactive: std::io::IsTerminal::is_terminal(&std::io::stdin()),
             host_name,
+        }
+    }
+
+    /// The pool a launch is served by: `option`, the value of `--pool`, else `POOLGATE_POOL`;
+    /// `None` when neither names one. A name outside the pool-name rule is refused with the
+    /// option or variable it came from, without repeating it.
+    fn pool(&self, option: Option<OsString>) -> Result<Option<String>, String> {
+        let (source, name) = match option {
+            Some(value) => (POOL_OPTION, value.into_string().ok()),
+            None => match &self.pool_var {
+                Some(value) => (POOL_VAR, Some(value.clone())),
+                None => return Ok(None),
+            },
+        };
+        match name.filter(|n| crate::validate::is_pool_name(n)) {
+            Some(name) => Ok(Some(name)),
+            None => Err(format!("{source} must name a pool of 1 to 32 characters: a to z, 0 to 9, - and _")),
         }
     }
 
@@ -275,12 +299,39 @@ pub fn setup(args: SetupArgs) -> ExitCode {
     setup::run(&Ctx::from_env(), args)
 }
 
-/// Runs `claude` with `args` unchanged, pointed at the address `route` picks through
-/// `ANTHROPIC_BASE_URL`, or at its vendor's service on this computer's own sign-in. When
-/// Claude Code's settings.json names another base URL, which it applies over the
-/// environment, a `--settings` file naming the one to use goes before `args`.
-pub fn claude(args: Vec<OsString>) -> ExitCode {
+/// The environment of a launcher and the pool it is served by, from `pool`, the value of
+/// `--pool`, else `POOLGATE_POOL`; the exit code after saying why the name is refused.
+/// Nothing is contacted before the name is checked.
+fn launch_ctx(pool: Option<OsString>) -> Result<(Ctx, Option<String>), ExitCode> {
     let ctx = Ctx::from_env();
+    match ctx.pool(pool) {
+        Ok(pool) => Ok((ctx, pool)),
+        Err(why) => {
+            eprintln!("poolgate: {why}");
+            Err(ExitCode::FAILURE)
+        }
+    }
+}
+
+/// Says, just before the client starts, that the launch is served by `pool` alone.
+fn announce(pool: Option<&str>) {
+    if let Some(pool) = pool {
+        eprintln!("poolgate: this launch uses the pool \"{pool}\" only");
+    }
+}
+
+/// Runs `claude` with `args` unchanged, pointed at the address `route` picks through
+/// `ANTHROPIC_BASE_URL`, or at its vendor's service on this computer's own sign-in. With
+/// `pool` (`--pool`, else `POOLGATE_POOL`), the base URL ends with `/pool/<pool>` and the
+/// launch is served by that pool alone. When Claude Code's settings.json names another base
+/// URL, which it applies over the environment, a `--settings` file naming the one to use
+/// goes before `args`.
+pub fn claude(pool: Option<OsString>, args: Vec<OsString>) -> ExitCode {
+    let (ctx, pool) = match launch_ctx(pool) {
+        Ok(c) => c,
+        Err(code) => return code,
+    };
+    let pool = pool.as_deref();
     let addresses = match route::addresses(&ctx) {
         Ok(a) => a,
         Err(code) => return code,
@@ -290,22 +341,27 @@ pub fn claude(args: Vec<OsString>) -> ExitCode {
         Err(code) => return code,
     };
     let first = addresses.all[0].full();
-    let picked = match route::pick(&ctx, addresses, "Claude Code starts on this computer's own sign-in") {
+    let picked = match route::pick(&ctx, addresses, "Claude Code starts on this computer's own sign-in", pool) {
         Ok(r) => r,
         Err(code) => return code,
     };
     let (target, used, env, remove) = match &picked {
         route::Route::Server(device) => {
-            let mut env = vec![(ANTHROPIC_VAR.to_owned(), OsString::from(device.full()))];
+            let base = device.client_base(pool);
+            let mut env = vec![(ANTHROPIC_VAR.to_owned(), OsString::from(&base))];
             env.extend(ctx.no_proxy_env(device));
-            (device.full(), format!("the poolgate server at {}", device.origin()), env, Vec::new())
+            let used = match pool {
+                Some(pool) => format!("the pool \"{pool}\" of the poolgate server at {}", device.origin()),
+                None => format!("the poolgate server at {}", device.origin()),
+            };
+            (base, used, env, Vec::new())
         }
         route::Route::Direct => {
             (ANTHROPIC_DIRECT.to_owned(), "Claude Code's own sign-in".to_owned(), Vec::new(), vec![ANTHROPIC_VAR])
         }
     };
     let mut full = Vec::with_capacity(args.len() + 2);
-    match claude_settings_override(&ctx, &target, Clash { first: &first, used: &used }, &args) {
+    match claude_settings_override(&ctx, &target, pool, Clash { first: &first, used: &used }, &args) {
         Ok(Some(file)) => {
             full.push(OsString::from("--settings"));
             full.push(file.into_os_string());
@@ -317,6 +373,7 @@ pub fn claude(args: Vec<OsString>) -> ExitCode {
         }
     }
     full.extend(args);
+    announce(pool);
     launch::run(&program, &full, &env, &remove, ctx.powershell().as_deref())
 }
 
@@ -329,11 +386,13 @@ struct Clash<'a> {
 
 /// The `--settings` file that makes Claude Code use `target` as its base URL, written in the
 /// client directory, when its settings.json names another one or cannot be read with
-/// certainty; `None` when the environment is enough. The client directory is never created
-/// here, and a file that already holds these bytes is left as it is.
+/// certainty; `None` when the environment is enough. `pool` is the pool `target` names, if
+/// any. The client directory is never created here, and a file that already holds these
+/// bytes is left as it is.
 fn claude_settings_override(
     ctx: &Ctx,
     target: &str,
+    pool: Option<&str>,
     clash: Clash<'_>,
     args: &[OsString],
 ) -> Result<Option<PathBuf>, String> {
@@ -355,7 +414,7 @@ fn claude_settings_override(
             settings.display()
         )
     })?;
-    let file = dir.join(record::claude_settings_name(target));
+    let file = dir.join(record::claude_settings_name(target, pool));
     let mut body = serde_json::to_vec_pretty(&serde_json::json!({ "env": { ANTHROPIC_VAR: target } }))
         .expect("a JSON object always serialises");
     body.push(b'\n');
@@ -393,10 +452,15 @@ fn settings_clash(settings: &std::path::Path, named: Option<&str>, clash: Clash<
 
 /// Runs `codex` with `args` unchanged, pointed at the address `route` picks: through its
 /// config.toml when setup's block there names that address, else through `-c` overrides
-/// placed before `args`. On this computer's own sign-in, an override puts the built-in
-/// provider back when config.toml selects poolgate's.
-pub fn codex(args: Vec<OsString>) -> ExitCode {
-    let ctx = Ctx::from_env();
+/// placed before `args`. With `pool` (`--pool`, else `POOLGATE_POOL`), the base URL holds
+/// `/pool/<pool>` and the launch is served by that pool alone. On this computer's own
+/// sign-in, an override puts the built-in provider back when config.toml selects poolgate's.
+pub fn codex(pool: Option<OsString>, args: Vec<OsString>) -> ExitCode {
+    let (ctx, pool) = match launch_ctx(pool) {
+        Ok(c) => c,
+        Err(code) => return code,
+    };
+    let pool = pool.as_deref();
     let addresses = match route::addresses(&ctx) {
         Ok(a) => a,
         Err(code) => return code,
@@ -405,7 +469,7 @@ pub fn codex(args: Vec<OsString>) -> ExitCode {
         Ok(p) => p,
         Err(code) => return code,
     };
-    let picked = match route::pick(&ctx, addresses, "the Codex CLI starts on this computer's own sign-in") {
+    let picked = match route::pick(&ctx, addresses, "the Codex CLI starts on this computer's own sign-in", pool) {
         Ok(r) => r,
         Err(code) => return code,
     };
@@ -417,7 +481,7 @@ pub fn codex(args: Vec<OsString>) -> ExitCode {
     let mut full = Vec::with_capacity(args.len() + 10);
     let env = match &picked {
         route::Route::Server(device) => {
-            let base = device.codex_base();
+            let base = device.codex_client_base(pool);
             if !view.as_ref().is_some_and(|v| v.in_place(&base)) {
                 for o in tomledit::overrides(&base) {
                     full.push(OsString::from("-c"));
@@ -435,14 +499,20 @@ pub fn codex(args: Vec<OsString>) -> ExitCode {
         }
     };
     full.extend(args);
+    announce(pool);
     launch::run(&program, &full, &env, &[], ctx.powershell().as_deref())
 }
 
 /// Runs `command` (program then arguments) with the address `route` picks in
 /// `ANTHROPIC_BASE_URL` and `POOLGATE_CODEX_BASE_URL`, or without either variable on this
-/// computer's own sign-in.
-pub fn run(command: Vec<OsString>) -> ExitCode {
-    let ctx = Ctx::from_env();
+/// computer's own sign-in. With `pool` (`--pool`, else `POOLGATE_POOL`), both base URLs
+/// hold `/pool/<pool>` and the launch is served by that pool alone.
+pub fn run(pool: Option<OsString>, command: Vec<OsString>) -> ExitCode {
+    let (ctx, pool) = match launch_ctx(pool) {
+        Ok(c) => c,
+        Err(code) => return code,
+    };
+    let pool = pool.as_deref();
     let addresses = match route::addresses(&ctx) {
         Ok(a) => a,
         Err(code) => return code,
@@ -459,6 +529,7 @@ pub fn run(command: Vec<OsString>) -> ExitCode {
         &ctx,
         addresses,
         &format!("the command runs without {ANTHROPIC_VAR} and {CODEX_BASE_VAR}, on this computer's own sign-in"),
+        pool,
     ) {
         Ok(r) => r,
         Err(code) => return code,
@@ -466,10 +537,11 @@ pub fn run(command: Vec<OsString>) -> ExitCode {
     match &picked {
         route::Route::Server(device) => {
             let mut env = vec![
-                (ANTHROPIC_VAR.to_owned(), OsString::from(device.full())),
-                (CODEX_BASE_VAR.to_owned(), OsString::from(device.codex_base())),
+                (ANTHROPIC_VAR.to_owned(), OsString::from(device.client_base(pool))),
+                (CODEX_BASE_VAR.to_owned(), OsString::from(device.codex_client_base(pool))),
             ];
             env.extend(ctx.no_proxy_env(device));
+            announce(pool);
             launch::run(&found, args, &env, &[], ctx.powershell().as_deref())
         }
         route::Route::Direct => {
@@ -486,6 +558,35 @@ pub fn doctor() -> ExitCode {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_pool_option_wins_over_its_variable_and_a_bad_name_is_named_by_its_source() {
+        let with_var = |v: Option<&str>| Ctx { pool_var: v.map(str::to_owned), ..Ctx::default() };
+        assert_eq!(with_var(None).pool(None), Ok(None));
+        assert_eq!(with_var(Some("redteam")).pool(None), Ok(Some("redteam".into())));
+        assert_eq!(with_var(Some("Bad!")).pool(Some("red_team-2".into())), Ok(Some("red_team-2".into())));
+        assert_eq!(with_var(Some("other")).pool(Some("redteam".into())), Ok(Some("redteam".into())));
+        assert_eq!(with_var(None).pool(Some("a".repeat(32).into())), Ok(Some("a".repeat(32))));
+        let rule = "must name a pool of 1 to 32 characters: a to z, 0 to 9, - and _";
+        for bad in ["", "Red", "red team", "red.team", "é", "0123456789.abcDEF_-xyz"] {
+            assert_eq!(with_var(None).pool(Some(bad.into())), Err(format!("--pool {rule}")), "{bad:?}");
+            assert_eq!(with_var(Some(bad)).pool(None), Err(format!("POOLGATE_POOL {rule}")), "{bad:?}");
+        }
+        assert_eq!(with_var(None).pool(Some("a".repeat(33).into())), Err(format!("--pool {rule}")));
+        #[cfg(unix)]
+        {
+            use std::os::unix::ffi::OsStringExt as _;
+            let not_utf8 = OsString::from_vec(vec![b'r', 0xff]);
+            assert_eq!(with_var(None).pool(Some(not_utf8)), Err(format!("--pool {rule}")));
+        }
+        #[cfg(windows)]
+        {
+            use std::os::windows::ffi::OsStringExt as _;
+            // An unpaired surrogate.
+            let not_utf8 = OsString::from_wide(&[u16::from(b'r'), 0xD800]);
+            assert_eq!(with_var(None).pool(Some(not_utf8)), Err(format!("--pool {rule}")));
+        }
+    }
 
     #[test]
     fn a_settings_argument_is_refused_with_its_cause() {

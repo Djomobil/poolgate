@@ -8,6 +8,7 @@ through it, check the set-up, and undo it. This page covers them all:
 - [poolgate setup: connect a computer](#poolgate-setup-connect-a-computer)
 - [What setup changes](#what-setup-changes)
 - [Running the clients](#running-the-clients)
+- [One pool for one launch](#one-pool-for-one-launch)
 - [Several addresses for one server](#several-addresses-for-one-server)
 - [When no server answers](#when-no-server-answers)
 - [poolgate doctor](#poolgate-doctor)
@@ -176,9 +177,10 @@ poolgate run -- <command> [arguments]
   CLI with `-c` options.
 - When a proxy variable is set, they add the server's host to `NO_PROXY` for the client.
 
-Every argument goes to the client unchanged: `poolgate claude --continue` runs `claude --continue`.
-For that reason `poolgate claude --help` prints Claude Code's help; `poolgate help claude` prints
-poolgate's.
+Every argument after `claude` or `codex` goes to the client unchanged: `poolgate claude --continue`
+runs `claude --continue`. For that reason `poolgate claude --help` prints Claude Code's help;
+`poolgate help claude` prints poolgate's. The one option of the launchers, `--pool`, goes before
+the command (see [One pool for one launch](#one-pool-for-one-launch)).
 
 `poolgate run` starts any command with two variables set: `ANTHROPIC_BASE_URL` (the device URL)
 and `POOLGATE_CODEX_BASE_URL` (the device URL followed by `/backend-api/codex`), for scripts that
@@ -190,6 +192,54 @@ address it chose wins.
 
 The variable `POOLGATE_URL`, when set to a device URL, wins over the client file: the launchers use
 that address alone, without a check or a fallback.
+
+## One pool for one launch
+
+A launch can be served by one pool of the key's route and by no other account: see
+[accounts-and-pools.md](accounts-and-pools.md#one-pool-for-one-launch) for what the server then
+does. Give the pool with `--pool`, before the command:
+
+```sh
+poolgate --pool redteam claude
+poolgate --pool redteam codex
+poolgate --pool redteam run -- <command> [arguments]
+```
+
+`--pool=redteam` works too. When `--pool` is not given, the variable `POOLGATE_POOL` names the
+pool; an empty `POOLGATE_POOL` counts as unset. `--pool` wins over the variable. Without either,
+the launchers work as described above.
+
+`--pool` after the command is not this option: `poolgate claude --pool x` passes `--pool x` to
+Claude Code, like any other argument. Before any other command, `--pool` is refused with
+`poolgate: --pool goes with claude, codex and run`, and the other commands do not use
+`POOLGATE_POOL`.
+
+A launch with a pool goes like this:
+
+1. The name is checked on the computer first, before anything is contacted. A pool name has 1 to
+   32 characters: `a` to `z`, `0` to `9`, `-` and `_`.
+2. The launcher picks the server's address as usual (see
+   [Several addresses](#several-addresses-for-one-server)).
+3. It asks that address whether the key's route holds the pool,
+   `GET <address>/d/<key>/pool/<name>/api/hello`, waiting at most 2 seconds. It stops when the
+   pool is not in the route, when the answer does not name the pool, or when the server is older
+   than poolgate 0.3.0 and does not serve a pool chosen at launch.
+4. It prints `poolgate: this launch uses the pool "<name>" only` and starts the client with the
+   pool in its base URL, `<address>/d/<key>/pool/<name>`:
+   - `poolgate claude` sets `ANTHROPIC_BASE_URL` to it;
+   - `poolgate codex` passes `<address>/d/<key>/pool/<name>/backend-api/codex` with `-c`
+     options, since `config.toml` names the address without the pool;
+   - `poolgate run` sets `ANTHROPIC_BASE_URL` to it, and `POOLGATE_CODEX_BASE_URL` to it followed
+     by `/backend-api/codex`.
+
+A launch with a pool never starts the client on the computer's own sign-in: when no server
+answers, it stops, even after `poolgate setup --if-down direct`. With `POOLGATE_URL`, the launcher
+uses that address without asking it anything, as usual, and still puts the pool in the base URL.
+
+When `setup` has set `env.ANTHROPIC_BASE_URL` in Claude Code's `settings.json`, that address has
+no pool, so `poolgate claude` passes its own settings file with `--settings` at each launch with a
+pool. A `--settings` among your own arguments is then refused (see
+[troubleshooting.md](troubleshooting.md#in-the-laptop-commands)).
 
 ## Several addresses for one server
 
@@ -255,7 +305,8 @@ When no address answers, the launchers do what `--if-down` says:
 - `direct`: they start the client without poolgate, on the computer's own sign-in, and say so:
   `poolgate: no poolgate server answered (<addresses>); Claude Code starts on this computer's own sign-in`.
   The client then talks to its vendor directly. This needs the client to be signed in on the
-  computer itself.
+  computer itself. A launch with a pool never does this: it stops (see
+  [One pool for one launch](#one-pool-for-one-launch)).
 
 To start the client on the computer's own sign-in when no server answers:
 
