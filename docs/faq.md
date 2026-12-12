@@ -80,7 +80,9 @@ choice. The subscriptions and API keys you add are paid to their vendors as usua
 New requests go to another account of the key's route. A conversation moves only when its own account
 can no longer serve it. When every account of the route is out, the client gets a 429 from poolgate
 that names the time the first account is back, when that time is known. See
-[accounts-and-pools.md](accounts-and-pools.md#sessions-and-the-switch-threshold).
+[accounts-and-pools.md](accounts-and-pools.md#sessions-and-the-switch-threshold). A launch with
+`--pool` stays on that pool: its requests get the 429 when that pool's accounts are out (see
+[accounts-and-pools.md](accounts-and-pools.md#one-pool-for-one-launch)).
 
 ### When does poolgate switch to another account?
 
@@ -119,6 +121,14 @@ Yes, as a fallback for Claude Code: OpenRouter, or another provider that speaks 
 API. Only device keys with **Allow paid accounts** use it, under a daily spend cap per account and an
 optional one per key. See [accounts-and-pools.md](accounts-and-pools.md#paid-accounts).
 
+### How do I run one session on a given account?
+
+Put that account alone in a pool of its own, such as `redteam`, add the pool to the route of the
+computer's key, and start the client with `poolgate --pool redteam claude` (or `codex`). Every request of
+that launch goes to the accounts of that pool and to no other, even when they are out of quota.
+The server must run poolgate 0.3.0 or later. See
+[accounts-and-pools.md](accounts-and-pools.md#one-pool-for-one-launch).
+
 ### Can a ChatGPT subscription serve Claude Code, or a Claude subscription serve Codex?
 
 No. poolgate does not translate between formats.
@@ -147,7 +157,8 @@ no DNS, certificate or interception trick makes a client take the gateway for it
 Started as `claude` or `codex`, the clients fail to connect until the server is back. Started as
 `poolgate claude` or `poolgate codex`, they try every saved address of the server first, then stop
 and say which ones they tried; with `poolgate setup --if-down direct`, they start on the computer's
-own sign-in instead. See [clients.md](clients.md#when-no-server-answers).
+own sign-in instead, except for a launch with a pool (`poolgate --pool`), which stops. See
+[clients.md](clients.md#when-no-server-answers).
 
 ### Can a laptop use poolgate at home and away from home?
 

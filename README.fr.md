@@ -48,7 +48,8 @@ derrière une seule API : une passerelle d’API fait ce travail.
   comptes qu’elle peut utiliser, dans l’ordre. Quatre modes de répartition (Regroupée,
   Équilibrée, Chacun son tour, Adaptative) décident où va une nouvelle session. Quand un
   compte atteint le seuil de bascule (95 % d’une fenêtre de quota par défaut), les nouvelles
-  requêtes vont à un autre compte.
+  requêtes vont à un autre compte. Un lancement peut aussi rester sur un seul pool de la route,
+  `poolgate --pool <nom> claude`.
 - **Les quotas et l’usage.** L’interface web, en français et en anglais, montre les fenêtres
   de quota de chaque abonnement, et les requêtes, les tokens et la dépense par ordinateur,
   compte, modèle et pool.
@@ -208,7 +209,8 @@ Lancés par `claude` ou `codex`, les clients ne peuvent plus se connecter tant q
 n’est pas revenu. Lancés par `poolgate claude` ou `poolgate codex`, ils essaient chaque adresse
 enregistrée pour le serveur, puis s’arrêtent en disant lesquelles. Après
 `poolgate setup --if-down direct`, ils démarrent à la place le client avec la connexion propre
-à l’ordinateur, qui parle directement à son fournisseur.
+à l’ordinateur, qui parle directement à son fournisseur, sauf pour un lancement avec un pool
+(`poolgate --pool`), qui s’arrête.
 
 ## Documentation, contributions, licence
 

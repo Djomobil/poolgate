@@ -2,8 +2,9 @@
 //! same server, and the record of what setup changed in other programs' files, which
 //! `setup --undo` reads. Next to it, files the launchers write: the state file, which
 //! remembers the address that answered last, and the settings files `poolgate claude` hands
-//! to Claude Code with `--settings`, one per server address (and one for the vendor's own
-//! service), so launches at the same time towards different places never share one.
+//! to Claude Code with `--settings`, one per server address and per pool chosen at launch
+//! (and one for the vendor's own service), so launches at the same time towards different
+//! places never share one.
 
 use std::path::{Path, PathBuf};
 
@@ -21,10 +22,16 @@ pub const STATE_FILE_NAME: &str = "launch-state.json";
 const CLAUDE_SETTINGS_PREFIX: &str = "claude-settings-";
 
 /// The name of the settings file `poolgate claude` writes for the base URL `target`:
-/// `claude-settings-<fingerprint of its origin>.json`. The name holds no part of the key.
-pub fn claude_settings_name(target: &str) -> String {
-    let origin = url::Url::parse(target).map(|u| u.origin().ascii_serialization()).unwrap_or_default();
-    format!("{CLAUDE_SETTINGS_PREFIX}{}.json", fingerprint(origin.as_bytes()))
+/// `claude-settings-<fingerprint>.json`, of its origin, or of its origin followed by
+/// `/pool/<pool>` for a launch served by that pool alone, so a launch with a pool and one
+/// without never share a file. The name holds no part of the key.
+pub fn claude_settings_name(target: &str, pool: Option<&str>) -> String {
+    let mut place = url::Url::parse(target).map(|u| u.origin().ascii_serialization()).unwrap_or_default();
+    if let Some(pool) = pool {
+        place.push_str("/pool/");
+        place.push_str(pool);
+    }
+    format!("{CLAUDE_SETTINGS_PREFIX}{}.json", fingerprint(place.as_bytes()))
 }
 
 /// The files the launchers write in `client_dir` that exist now, the state file first.
@@ -433,16 +440,28 @@ mod tests {
 
     #[test]
     fn the_settings_files_are_named_after_their_origin_alone() {
-        let a = claude_settings_name("http://192.168.1.10:8080/d/0123456789.s3cret");
-        assert_eq!(a, claude_settings_name("http://192.168.1.10:8080/d/9876543210.other"));
-        assert_ne!(a, claude_settings_name("https://gateway.example.org/d/0123456789.s3cret"));
+        let a = claude_settings_name("http://192.168.1.10:8080/d/0123456789.s3cret", None);
+        assert_eq!(a, claude_settings_name("http://192.168.1.10:8080/d/9876543210.other", None));
+        assert_ne!(a, claude_settings_name("https://gateway.example.org/d/0123456789.s3cret", None));
         assert!(a.starts_with("claude-settings-") && a.ends_with(".json") && !a.contains("s3cret"), "{a}");
+        // A launch served by one pool has a file of its own at the same origin.
+        let pooled = "http://192.168.1.10:8080/d/0123456789.s3cret/pool/redteam";
+        let p = claude_settings_name(pooled, Some("redteam"));
+        assert_ne!(p, a);
+        assert_ne!(p, claude_settings_name(pooled, Some("other")));
+        assert_eq!(
+            p,
+            claude_settings_name("http://192.168.1.10:8080/d/9876543210.other/pool/redteam", Some("redteam"))
+        );
+        assert!(p.starts_with("claude-settings-") && p.ends_with(".json") && !p.contains("s3cret"), "{p}");
         let folder = crate::test_dir::TestDir::new("record-launch-files");
         let dir = folder.path();
-        for name in [a.as_str(), STATE_FILE_NAME, FILE_NAME, "claude-settings.txt"] {
+        for name in [a.as_str(), p.as_str(), STATE_FILE_NAME, FILE_NAME, "claude-settings.txt"] {
             std::fs::write(dir.join(name), "{}").unwrap();
         }
-        assert_eq!(launch_files(dir), [dir.join(STATE_FILE_NAME), dir.join(&a)]);
+        let mut settings = vec![dir.join(&a), dir.join(&p)];
+        settings.sort();
+        assert_eq!(launch_files(dir), [vec![dir.join(STATE_FILE_NAME)], settings].concat());
     }
 
     #[cfg(unix)]

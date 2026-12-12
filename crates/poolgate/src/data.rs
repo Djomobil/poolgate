@@ -34,7 +34,7 @@ use crate::keylimits::RefusalRow;
 use crate::net::ClientAddr;
 use crate::state::{Shared, TokenError, lock, now_ms, now_secs};
 use crate::usage_watch::{UsageMiss, header_label};
-use crate::validate::{DataRoute, classify, codex_session_id};
+use crate::validate::{DataRoute, classify, codex_session_id, device_path_parts};
 
 /// Most subscription (oauth) accounts one request is tried on.
 const MAX_ATTEMPTS: usize = 6;
@@ -134,11 +134,23 @@ async fn handle(State(st): State<Shared>, req: Request) -> Response {
     }
     match classify(req.method(), &path) {
         DataRoute::HelloHead => StatusCode::OK.into_response(),
-        DataRoute::HelloGet { presented } => match authenticate(&st, client, presented).await {
-            Ok(key) => {
-                axum::Json(HelloResponse { ok: true, poolgate: env!("CARGO_PKG_VERSION").to_owned(), key: key.name })
-                    .into_response()
-            }
+        DataRoute::HelloGet { presented, pool } => match authenticate(&st, client, presented).await {
+            Ok(key) => match pool {
+                Some(pool) if !key.route.iter().any(|p| p == pool) => error_response(
+                    Provider::Anthropic,
+                    StatusCode::FORBIDDEN,
+                    "permission_error",
+                    &pool_not_in_route(pool),
+                    None,
+                ),
+                _ => axum::Json(HelloResponse {
+                    ok: true,
+                    poolgate: env!("CARGO_PKG_VERSION").to_owned(),
+                    key: key.name,
+                    pool: pool.map(str::to_owned),
+                })
+                .into_response(),
+            },
             Err(refused) => refused.answer(Provider::Anthropic),
         },
         DataRoute::NotFound => {
@@ -153,7 +165,10 @@ async fn handle(State(st): State<Shared>, req: Request) -> Response {
                         let now = std::time::Instant::now();
                         match st.unserved_lines.decide_at(&key.id, UNSERVED_LINES_PER_MINUTE, now) {
                             RefusalRow::Book => {
-                                tracing::info!(method = %req.method(), path = tail, status = status.as_u16(), "device request to a path poolgate does not serve");
+                                // Everything after the key, the pool segment included: a bad
+                                // pool name is often why the path is not served.
+                                let after_key = &path["/d/".len() + presented.len()..];
+                                tracing::info!(method = %req.method(), path = after_key, status = status.as_u16(), "device request to a path poolgate does not serve");
                             }
                             RefusalRow::Skip { first: true } => tracing::info!(
                                 key_id = %key.id,
@@ -170,8 +185,9 @@ async fn handle(State(st): State<Shared>, req: Request) -> Response {
             }
             error_response(provider, status, "not_found_error", "poolgate: no such route", None)
         }
-        DataRoute::Forward { presented, upstream_path, provider, inference } => {
-            let call = Call { upstream_path: upstream_path.to_owned(), provider, inference };
+        DataRoute::Forward { presented, pool, upstream_path, provider, inference } => {
+            let call =
+                Call { upstream_path: upstream_path.to_owned(), pool: pool.map(str::to_owned), provider, inference };
             forward(st, req, client, presented.to_owned(), call, started).await
         }
         DataRoute::Enroll => crate::enroll::create(&st, req).await,
@@ -183,12 +199,11 @@ async fn handle(State(st): State<Shared>, req: Request) -> Response {
 /// that keeps sending them cannot make the log grow without bound.
 const UNSERVED_LINES_PER_MINUTE: usize = 10;
 
-/// The presented key and what follows it in `/d/{presented}/{tail}`.
+/// The presented key and the tail in `/d/{presented}[/pool/{pool}]/{tail}`: the tail is
+/// what follows the pool segment, whatever that segment holds, so that the answer to a path
+/// with a pool takes the shape of the provider the tail names.
 fn device_path(path: &str) -> Option<(&str, &str)> {
-    let rest = path.strip_prefix("/d/")?;
-    let slash = rest.find('/')?;
-    let (presented, tail) = rest.split_at(slash);
-    (!presented.is_empty()).then_some((presented, tail))
+    device_path_parts(path).map(|p| (p.presented, p.tail))
 }
 
 /// Fixed hash checked against when the key id is unknown, so both refusals cost the same.
@@ -204,6 +219,12 @@ enum Refused {
 
 const UNKNOWN_KEY: &str = "poolgate: unknown or disabled device key";
 const OUTSIDE_SOURCES: &str = "poolgate: this device key is not accepted from this address";
+
+/// The refusal of a path naming a pool its key's route does not hold. The key itself was
+/// accepted: this is no failed authentication.
+fn pool_not_in_route(pool: &str) -> String {
+    format!("poolgate: this device key's route does not include the pool \"{pool}\"")
+}
 
 impl Refused {
     /// The answer to a request with no booking, in the shape of `provider`.
@@ -472,6 +493,9 @@ struct Stored {
 /// What the path says about a forwarded call.
 struct Call {
     upstream_path: String,
+    /// The one pool the path names: the request is served by it alone, in place of the key's
+    /// route.
+    pool: Option<String>,
     provider: Provider,
     inference: bool,
 }
@@ -484,7 +508,7 @@ async fn forward(
     call: Call,
     started: Instant,
 ) -> Response {
-    let Call { upstream_path, provider, inference } = call;
+    let Call { upstream_path, pool: chosen_pool, provider, inference } = call;
     let (parts, body) = req.into_parts();
 
     let key = match authenticate(&st, client, &presented).await {
@@ -507,6 +531,18 @@ async fn forward(
     let mut booking = Booking::new(st.clone(), &key, upstream_path.clone(), started);
     booking.record.provider = provider;
     booking.inference = inference;
+    // A pool outside the route is refused before the request takes a slot or a unit of the
+    // key's budgets: it is never forwarded.
+    if let Some(pool) = chosen_pool.as_deref()
+        && !key.route.iter().any(|p| p == pool)
+    {
+        return booking.refuse(KeyRefusal {
+            status: StatusCode::FORBIDDEN,
+            kind: "permission_error",
+            message: pool_not_in_route(pool),
+            retry_after: None,
+        });
+    }
     let max_in_flight = key.max_in_flight.map_or(st.limits.key_in_flight, |n| n as usize);
     match st.in_flight.enter(&key.id, max_in_flight) {
         Some(slot) => booking.in_flight = Some(slot),
@@ -584,7 +620,14 @@ async fn forward(
         Some(q) => format!("{upstream_path}?{q}"),
         None => upstream_path,
     };
-    let route = key.route.clone();
+    // A pool named in the path is the whole route of the request: every selection, the
+    // final answer and the model check see that pool alone.
+    let route = match &chosen_pool {
+        Some(pool) => vec![pool.clone()],
+        None => key.route.clone(),
+    };
+    // Pools outside the route are worth naming only when the route is the key's own.
+    let name_other_pools = chosen_pool.is_none();
     // Subscription and paid attempts have budgets of their own: once one is spent, every
     // account of that tier is excluded from the selections that follow.
     let (oauth_ids, paid_ids): (Vec<String>, Vec<String>) = {
@@ -603,7 +646,7 @@ async fn forward(
         let subscriptions_spent = subscription_tries >= subscription_budget;
         let paid_spent = !paid_possible || paid_tries >= MAX_PAID_ATTEMPTS;
         if subscriptions_spent && paid_spent {
-            return give_up(booking, last, &route);
+            return give_up(booking, last, &route, name_other_pools);
         }
         let mut exclude = tried.clone();
         if subscriptions_spent {
@@ -659,14 +702,14 @@ async fn forward(
                         Failure::NeedsLogin
                     }
                 };
-                return give_up(booking, Some(last), &route);
+                return give_up(booking, Some(last), &route, name_other_pools);
             }
             Selection::SpendCapped { scope, retry_at } => {
                 let last = match last {
                     Some(f @ (Failure::Upstream(_) | Failure::Refused | Failure::ModelDenied(_))) => f,
                     _ => Failure::SpendCapped { scope, retry_at },
                 };
-                return give_up(booking, Some(last), &route);
+                return give_up(booking, Some(last), &route, name_other_pools);
             }
             Selection::Exhausted { retry_at, claim } => {
                 // The pool claims the 5-hour window only for a wait that ends at its reset.
@@ -677,7 +720,7 @@ async fn forward(
                     Some(Failure::Quota(r)) => Failure::Quota(pool_return.earliest(r)),
                     _ => Failure::Quota(pool_return),
                 };
-                return give_up(booking, Some(last), &route);
+                return give_up(booking, Some(last), &route, name_other_pools);
             }
         };
 
@@ -1019,8 +1062,10 @@ fn set_window_headers(resp: &mut Response, reset: i64, ret: &Return) {
     h.insert("anthropic-ratelimit-unified-5h-reset", HeaderValue::from(reset));
 }
 
-/// The answer when no account served the request.
-fn give_up(booking: Booking, last: Option<Failure>, route: &[String]) -> Response {
+/// The answer when no account served the request through `route`. With `name_other_pools`,
+/// a request that found no signed-in account is told which pools outside the route hold
+/// one; without it, the answer names `route` alone.
+fn give_up(booking: Booking, last: Option<Failure>, route: &[String], name_other_pools: bool) -> Response {
     let provider = booking.record.provider;
     let pools = &format!("[{}]", route.join(", "));
     match last {
@@ -1074,9 +1119,11 @@ fn give_up(booking: Booking, last: Option<Failure>, route: &[String]) -> Respons
         }
         Some(Failure::NeedsLogin) | None => {
             let label = provider_label(provider);
-            let elsewhere = {
+            let elsewhere = if name_other_pools {
                 let pool = lock(&booking.st.pool);
                 pools_outside_route(pool.accounts(), provider, route)
+            } else {
+                Vec::new()
             };
             let message = if elsewhere.is_empty() {
                 format!("poolgate: no signed-in {label} account in pools {pools}")
@@ -2023,6 +2070,10 @@ mod tests {
     #[test]
     fn device_paths_split_the_key_from_the_rest() {
         assert_eq!(device_path("/d/k.s/v1/models"), Some(("k.s", "/v1/models")));
+        assert_eq!(device_path("/d/k.s/pool/redteam/v1/models"), Some(("k.s", "/v1/models")));
+        assert_eq!(device_path("/d/k.s/pool/Not-A-Pool/backend-api/x"), Some(("k.s", "/backend-api/x")));
+        assert_eq!(provider_of_path("/d/k.s/pool/redteam/backend-api/codex/other"), Provider::Codex);
+        assert_eq!(provider_of_path("/d/k.s/pool/redteam/v1/models"), Provider::Anthropic);
         assert_eq!(device_path("/d/k.s"), None);
         assert_eq!(device_path("/d//v1/models"), None);
         assert_eq!(device_path("/v1/models"), None);

@@ -250,7 +250,8 @@ poolgate setup --undo
 - Connect your other computers: one key per computer, so that you can see what each one uses and
   cut one off without touching the others.
 - Use `poolgate claude` and `poolgate codex` to start the clients: they try every address of the
-  server and can fall back to the computer's own sign-in when the server is down
+  server and can fall back to the computer's own sign-in when the server is down, except for a
+  launch with a pool (`poolgate --pool`), which stops
   ([clients.md](clients.md#when-no-server-answers)).
 - Back up the server: [operations.md](operations.md#backing-up).
 - Read [security.md](security.md) before you make the server reachable from anywhere else than

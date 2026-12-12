@@ -177,6 +177,8 @@ struct Stub {
     origin: String,
     stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
     thread: Option<std::thread::JoinHandle<()>>,
+    /// The path of every request received, in order.
+    seen: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
 }
 
 impl Stub {
@@ -194,11 +196,30 @@ impl Stub {
     }
 
     fn answering(status: &'static str, body: &'static str) -> Stub {
+        Stub::by_path(move |_| (status, body))
+    }
+
+    /// Answers the plain `/api/hello` as a known key, and a path naming a pool with
+    /// `status` and `body`.
+    fn pooled(status: &'static str, body: &'static str) -> Stub {
+        Stub::by_path(move |path| {
+            if path.contains("/pool/") {
+                (status, body)
+            } else {
+                ("200 OK", r#"{"ok":true,"poolgate":"9.9.9","key":"stub"}"#)
+            }
+        })
+    }
+
+    /// Answers each request with what `answer` gives for its path.
+    fn by_path(answer: impl Fn(&str) -> (&'static str, &'static str) + Send + 'static) -> Stub {
         use std::io::{BufRead as _, BufReader, Write as _};
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let origin = format!("http://{}", listener.local_addr().unwrap());
         let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         let stopped = stop.clone();
+        let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let log = seen.clone();
         let thread = std::thread::spawn(move || {
             for stream in listener.incoming() {
                 if stopped.load(std::sync::atomic::Ordering::SeqCst) {
@@ -206,10 +227,17 @@ impl Stub {
                 }
                 let Ok(stream) = stream else { continue };
                 let mut reader = BufReader::new(stream);
+                let mut request = String::new();
+                if !reader.read_line(&mut request).is_ok_and(|n| n > 0) {
+                    continue;
+                }
                 let mut line = String::new();
                 while reader.read_line(&mut line).is_ok_and(|n| n > 0) && line != "\r\n" {
                     line.clear();
                 }
+                let path = request.split(' ').nth(1).unwrap_or_default().to_owned();
+                let (status, body) = answer(&path);
+                log.lock().unwrap().push(path);
                 let answer = format!(
                     "HTTP/1.1 {status}\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
                     body.len()
@@ -217,7 +245,12 @@ impl Stub {
                 let _ = reader.into_inner().write_all(answer.as_bytes());
             }
         });
-        Stub { origin, stop, thread: Some(thread) }
+        Stub { origin, stop, thread: Some(thread), seen }
+    }
+
+    /// The paths of the requests received so far, the key replaced by `<key>`.
+    fn seen(&self) -> Vec<String> {
+        self.seen.lock().unwrap().iter().map(|p| p.replace(KEY, "<key>")).collect()
     }
 }
 
@@ -1767,4 +1800,384 @@ fn a_server_that_refuses_the_key_from_here_is_passed_over_but_never_for_direct()
         t.contains(&format!("[FAIL] the launchers would stop: {} refuses this key from here", refusing.origin)),
         "{t}"
     );
+}
+
+/// What poolgate answers to the pool check when the key's route holds the pool.
+const POOL_HELLO: &str = r#"{"ok":true,"poolgate":"9.9.9","key":"stub","pool":"redteam"}"#;
+/// What poolgate answers to a path it does not serve, the pool check of a server that
+/// predates the pool chosen at launch included.
+const NO_ROUTE: &str = r#"{"type":"error","error":{"type":"not_found_error","message":"poolgate: no such route"}}"#;
+/// The rule a pool name follows, as the launchers say it.
+const POOL_RULE: &str = "must name a pool of 1 to 32 characters: a to z, 0 to 9, - and _";
+
+#[test]
+fn a_pool_goes_with_the_launchers_only_and_a_bad_name_stops_before_anything_is_contacted() {
+    let sb = Sandbox::new("pool-cli");
+    for name in ["claude", "codex", "tool"] {
+        sb.stub(name);
+    }
+    let server = Stub::pooled("200 OK", POOL_HELLO);
+    let first = format!("{}/d/{KEY}", server.origin);
+    let out = sb.run(&["setup", "--yes", "--offline", "--wrapper-only", "--url", &first]);
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out));
+    let files = sb.snapshot();
+
+    for args in [
+        &["--pool", "redteam", "setup", "--yes", "--offline"][..],
+        &["--pool", "redteam", "setup", "--undo", "--yes"],
+        &["--pool", "redteam", "doctor"],
+        &["--pool=redteam", "serve"],
+        &["--pool", "redteam", "update", "--check"],
+        &["--pool", "redteam", "help"],
+        &["--pool", "redteam", "help", "doctor"],
+        &["--pool", "redteam", "--version"],
+        &["--pool=redteam", "--help"],
+    ] {
+        let out = sb.run(args);
+        assert_eq!(out.status.code(), Some(1), "{args:?}\n{}", text(&out));
+        assert_eq!(String::from_utf8_lossy(&out.stderr), "poolgate: --pool goes with claude, codex and run\n");
+        assert!(out.stdout.is_empty(), "{args:?}\n{}", text(&out));
+    }
+    assert_eq!(sb.snapshot(), files);
+
+    let long = "a".repeat(33);
+    for (args, var, source) in [
+        (&["--pool", "Red", "claude", "x"][..], None, "--pool"),
+        (&["--pool=", "codex", "exec"], None, "--pool"),
+        (&["--pool", long.as_str(), "run", "--", "tool"], None, "--pool"),
+        (&["--pool", KEY, "claude"], None, "--pool"),
+        (&["claude", "x"], Some("red team"), "POOLGATE_POOL"),
+        (&["codex", "exec"], Some("redteam/../x"), "POOLGATE_POOL"),
+        (&["run", "--", "tool"], Some("Bad!"), "POOLGATE_POOL"),
+    ] {
+        let mut cmd = sb.command(args);
+        if let Some(v) = var {
+            cmd.env("POOLGATE_POOL", v);
+        }
+        let out = sb.output(cmd);
+        assert_eq!(out.status.code(), Some(1), "{args:?}\n{}", text(&out));
+        assert_eq!(String::from_utf8_lossy(&out.stderr), format!("poolgate: {source} {POOL_RULE}\n"), "{args:?}");
+        assert!(!sb.record_path().exists(), "the client must not start: {args:?}");
+    }
+    assert!(server.seen().is_empty(), "nothing is contacted before the name is checked: {:?}", server.seen());
+    assert_eq!(sb.snapshot(), files);
+
+    // The other commands do not read POOLGATE_POOL.
+    let mut cmd = sb.command(&["setup", "--yes", "--offline", "--wrapper-only", "--url", &first]);
+    cmd.env("POOLGATE_POOL", "Bad!");
+    let out = sb.output(cmd);
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out));
+    let plain = text(&sb.run(&["doctor"]));
+    let mut cmd = sb.command(&["doctor"]);
+    cmd.env("POOLGATE_POOL", "Bad!");
+    let t = text(&sb.output(cmd));
+    assert_eq!(t, plain);
+    assert!(!server.seen().iter().any(|p| p.contains("/pool/")), "{:?}", server.seen());
+}
+
+#[test]
+fn a_pool_from_the_option_or_the_variable_goes_into_the_base_urls() {
+    let sb = Sandbox::new("pool-base");
+    for name in ["claude", "codex", "tool"] {
+        sb.stub(name);
+    }
+    let launch = |args: &[&str], pool_var: Option<&str>| {
+        let mut cmd = sb.command(args);
+        cmd.env("POOLGATE_URL", sb.url());
+        if let Some(v) = pool_var {
+            cmd.env("POOLGATE_POOL", v);
+        }
+        let out = sb.output(cmd);
+        assert_eq!(out.status.code(), Some(0), "{args:?}\n{}", text(&out));
+        (String::from_utf8_lossy(&out.stderr).into_owned(), sb.record())
+    };
+    let uses = |pool: &str| format!("poolgate: this launch uses the pool \"{pool}\" only\n");
+    let pooled = format!("{}/pool/redteam", sb.url());
+
+    // POOLGATE_URL is used without a check (nothing listens there), the pool in its address.
+    let (stderr, rec) = launch(&["--pool", "redteam", "claude", "-p", "hi"], None);
+    assert_eq!(stderr, uses("redteam"));
+    assert_eq!(rec["args"], json!(["-p", "hi"]));
+    assert_eq!(rec["env"]["ANTHROPIC_BASE_URL"], pooled);
+    assert!(rec["env"].get("POOLGATE_CODEX_BASE_URL").is_none(), "{rec}");
+    let (stderr, rec) = launch(&["claude", "x"], Some("redteam"));
+    assert_eq!(stderr, uses("redteam"));
+    assert_eq!(rec["env"]["ANTHROPIC_BASE_URL"], pooled);
+    // The option wins over the variable, which is then not checked.
+    let (stderr, rec) = launch(&["--pool=red_team-2", "claude", "x"], Some("Bad!"));
+    assert_eq!(stderr, uses("red_team-2"));
+    assert_eq!(rec["env"]["ANTHROPIC_BASE_URL"], format!("{}/pool/red_team-2", sb.url()));
+    // An empty variable is no pool.
+    let (stderr, rec) = launch(&["claude", "x"], Some(""));
+    assert_eq!(stderr, "");
+    assert_eq!(rec["env"]["ANTHROPIC_BASE_URL"], sb.url());
+    // After the subcommand, --pool is Claude Code's own option.
+    let (stderr, rec) = launch(&["claude", "--pool", "x"], None);
+    assert_eq!(stderr, "");
+    assert_eq!(rec["args"], json!(["--pool", "x"]));
+    assert_eq!(rec["env"]["ANTHROPIC_BASE_URL"], sb.url());
+    let (stderr, rec) = launch(&["--pool", "redteam", "claude", "--", "--pool", "x"], None);
+    assert_eq!(stderr, uses("redteam"));
+    assert_eq!(rec["args"], json!(["--", "--pool", "x"]));
+
+    let (stderr, rec) = launch(&["--pool", "redteam", "codex", "exec", "--pool"], None);
+    assert_eq!(stderr, uses("redteam"));
+    assert_eq!(
+        rec["args"],
+        json!([
+            "-c",
+            "model_provider=\"poolgate\"",
+            "-c",
+            "model_providers.poolgate.name=\"poolgate\"",
+            "-c",
+            format!("model_providers.poolgate.base_url=\"{pooled}/backend-api/codex\""),
+            "-c",
+            "model_providers.poolgate.wire_api=\"responses\"",
+            "-c",
+            "model_providers.poolgate.supports_websockets=false",
+            "exec",
+            "--pool"
+        ])
+    );
+
+    let (stderr, rec) = launch(&["run", "--", "tool", "a"], Some("redteam"));
+    assert_eq!(stderr, uses("redteam"));
+    assert_eq!(rec["args"], json!(["a"]));
+    assert_eq!(rec["env"]["ANTHROPIC_BASE_URL"], pooled);
+    assert_eq!(rec["env"]["POOLGATE_CODEX_BASE_URL"], format!("{pooled}/backend-api/codex"));
+    let (stderr, rec) = launch(&["--pool", "redteam", "run", "--", "tool", "--pool", "y"], None);
+    assert_eq!(stderr, uses("redteam"));
+    assert_eq!(rec["args"], json!(["--pool", "y"]));
+    assert_eq!(rec["env"]["POOLGATE_CODEX_BASE_URL"], format!("{pooled}/backend-api/codex"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_launch_with_a_pool_is_checked_by_the_server_and_served_by_that_pool_alone() {
+    let env = common::Env::start().await;
+    let (_, presented) = env.key("laptop-pool", None, &["default", "redteam"]).await;
+    let up = format!("http://{}", env.gate.addr);
+    let good = format!("{up}/d/{presented}");
+    let pooled = format!("{good}/pool/redteam");
+    let mut sb = Sandbox::new("pool-server");
+    sb.secret = presented.clone();
+    seed(&sb);
+    sb.stub("tool");
+    let before = sb.snapshot();
+    // Claude Code's settings.json and config.toml then name the plain device URL.
+    let out = blocking(&sb, sb.command(&["setup", "--yes", "--url", &good])).await;
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out));
+    let files = client_files(&sb);
+    let uses = "poolgate: this launch uses the pool \"redteam\" only\n";
+
+    // settings.json names the plain device URL, which Claude Code applies over the
+    // environment: a --settings file names the pool's.
+    let out = blocking(&sb, sb.command(&["--pool", "redteam", "claude", "-p", "hi"])).await;
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out));
+    assert_eq!(String::from_utf8_lossy(&out.stderr), uses);
+    let rec = sb.record();
+    let settings = claude_settings(&sb);
+    assert_eq!(rec["args"], json!(["--settings", settings.to_str().unwrap(), "-p", "hi"]));
+    assert_eq!(rec["env"]["ANTHROPIC_BASE_URL"], pooled);
+    let written: Value = serde_json::from_slice(&std::fs::read(&settings).unwrap()).unwrap();
+    assert_eq!(written, json!({"env": {"ANTHROPIC_BASE_URL": pooled}}));
+    assert!(!settings.file_name().unwrap().to_string_lossy().contains(&presented));
+    // A launch without a pool needs no such file and is not given the pool's.
+    let out = blocking(&sb, sb.command(&["claude", "x"])).await;
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out));
+    assert!(out.stderr.is_empty(), "{}", text(&out));
+    let rec = sb.record();
+    assert_eq!(rec["args"], json!(["x"]));
+    assert_eq!(rec["env"]["ANTHROPIC_BASE_URL"], good);
+
+    // config.toml's block names the plain device URL: the overrides name the pool's.
+    let out = blocking(&sb, sb.command(&["--pool", "redteam", "codex", "exec", "x"])).await;
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out));
+    assert_eq!(String::from_utf8_lossy(&out.stderr), uses);
+    let args = sb.record()["args"].clone();
+    assert!(
+        args.as_array()
+            .unwrap()
+            .contains(&json!(format!("model_providers.poolgate.base_url=\"{pooled}/backend-api/codex\""))),
+        "{args}"
+    );
+    assert_eq!(args.as_array().unwrap()[10..], [json!("exec"), json!("x")]);
+    let out = blocking(&sb, sb.command(&["codex", "exec", "x"])).await;
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out));
+    assert_eq!(sb.record()["args"], json!(["exec", "x"]), "the plain launch uses config.toml's block");
+
+    let mut cmd = sb.command(&["run", "--", "tool", "a"]);
+    cmd.env("POOLGATE_POOL", "redteam");
+    let out = blocking(&sb, cmd).await;
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out));
+    assert_eq!(String::from_utf8_lossy(&out.stderr), uses);
+    let rec = sb.record();
+    assert_eq!(rec["env"]["ANTHROPIC_BASE_URL"], pooled);
+    assert_eq!(rec["env"]["POOLGATE_CODEX_BASE_URL"], format!("{pooled}/backend-api/codex"));
+
+    // A pool outside the key's route ends the launch with the server's word for it.
+    let refused = format!(
+        "poolgate: {up}: this device key's route does not include the pool \"other\"; add the pool to this key's \
+         route on the Keys screen of the poolgate web UI, with the edit button of the Route column\n"
+    );
+    let out = blocking(&sb, sb.command(&["--pool", "other", "claude", "x"])).await;
+    assert_eq!(out.status.code(), Some(1), "{}", text(&out));
+    assert_eq!(String::from_utf8_lossy(&out.stderr), refused);
+    let mut cmd = sb.command(&["run", "--", "tool", "a"]);
+    cmd.env("POOLGATE_POOL", "other");
+    let out = blocking(&sb, cmd).await;
+    assert_eq!(out.status.code(), Some(1), "{}", text(&out));
+    assert_eq!(String::from_utf8_lossy(&out.stderr), refused);
+    let out = blocking(&sb, sb.command(&["--pool", "other", "codex", "exec"])).await;
+    assert_eq!(out.status.code(), Some(1), "{}", text(&out));
+    assert_eq!(String::from_utf8_lossy(&out.stderr), refused);
+    assert!(!sb.record_path().exists(), "the client must not start");
+    assert_eq!(client_files(&sb), files, "a launch changes no file of the clients");
+
+    // Undo removes the settings file of the launch with a pool too.
+    let out = blocking(&sb, sb.command(&["setup", "--undo", "--yes"])).await;
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out));
+    assert!(!settings.exists());
+    assert_eq!(sb.snapshot(), before);
+}
+
+#[test]
+fn the_pool_is_asked_of_the_address_picked_and_an_older_server_is_named() {
+    let sb = Sandbox::new("pool-stub");
+    sb.stub("claude");
+    // Each case starts on a computer set up for its addresses alone, with no address that
+    // answered at an earlier launch.
+    let set_up = |first: &str, other: Option<&str>| {
+        std::fs::remove_dir_all(sb.dir("client")).unwrap();
+        std::fs::create_dir(sb.dir("client")).unwrap();
+        let url = format!("{first}/d/{KEY}");
+        let mut args = vec!["setup", "--yes", "--offline", "--wrapper-only", "--url", &url];
+        if let Some(o) = other {
+            args.extend(["--add-address", o]);
+        }
+        let out = sb.run(&args);
+        assert_eq!(out.status.code(), Some(0), "{}", text(&out));
+    };
+
+    // The first address does not answer: the pool is asked of the one that does.
+    let down = closed_origin();
+    let server = Stub::pooled("200 OK", POOL_HELLO);
+    set_up(&down, Some(&server.origin));
+    let out = sb.run(&["--pool", "redteam", "claude", "x"]);
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out));
+    assert_eq!(
+        String::from_utf8_lossy(&out.stderr),
+        format!(
+            "poolgate: using the poolgate server at {}\npoolgate: this launch uses the pool \"redteam\" only\n",
+            server.origin
+        )
+    );
+    assert_eq!(server.seen(), ["/d/<key>/api/hello", "/d/<key>/pool/redteam/api/hello"]);
+    assert_eq!(sb.record()["env"]["ANTHROPIC_BASE_URL"], format!("{}/d/{KEY}/pool/redteam", server.origin));
+
+    // A server that predates the pool chosen at launch answers its "no such route".
+    let older = Stub::pooled("404 Not Found", NO_ROUTE);
+    set_up(&older.origin, None);
+    let out = sb.run(&["--pool", "redteam", "claude", "x"]);
+    assert_eq!(out.status.code(), Some(1), "{}", text(&out));
+    assert_eq!(
+        String::from_utf8_lossy(&out.stderr),
+        format!(
+            "poolgate: {}: this poolgate server does not serve a pool chosen at launch: it must be upgraded\n",
+            older.origin
+        )
+    );
+    assert!(!sb.record_path().exists(), "the client must not start");
+    let out = sb.run(&["claude", "x"]);
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out));
+    assert!(out.stderr.is_empty(), "without a pool the older server serves as before\n{}", text(&out));
+    assert_eq!(older.seen(), ["/d/<key>/api/hello", "/d/<key>/pool/redteam/api/hello", "/d/<key>/api/hello"]);
+    sb.record();
+
+    // What answers the pool path with the plain hello did not read the pool: the launch stops.
+    let deaf = Stub::known();
+    set_up(&deaf.origin, None);
+    let out = sb.run(&["--pool", "redteam", "claude", "x"]);
+    assert_eq!(out.status.code(), Some(1), "{}", text(&out));
+    assert_eq!(
+        String::from_utf8_lossy(&out.stderr),
+        format!(
+            "poolgate: {}: asked about the pool \"redteam\", the server answered without naming it: nothing says \
+             this launch would be served by that pool alone\n",
+            deaf.origin
+        )
+    );
+    assert_eq!(deaf.seen(), ["/d/<key>/api/hello", "/d/<key>/pool/redteam/api/hello"]);
+    assert!(!sb.record_path().exists(), "the client must not start");
+
+    // Any other answer is told in the words of the plain check, without the route advice.
+    let refusing = Stub::pooled("403 Forbidden", OUTSIDE);
+    set_up(&refusing.origin, None);
+    let out = sb.run(&["--pool", "redteam", "claude", "x"]);
+    assert_eq!(out.status.code(), Some(1), "{}", text(&out));
+    assert_eq!(
+        String::from_utf8_lossy(&out.stderr),
+        format!(
+            "poolgate: {}: asked about the pool \"redteam\", the server refuses this key from here (HTTP 403): this \
+             device key is not accepted from this address\n",
+            refusing.origin
+        )
+    );
+    let broken = Stub::pooled("502 Bad Gateway", "{}");
+    set_up(&broken.origin, None);
+    let out = sb.run(&["--pool", "redteam", "claude", "x"]);
+    assert_eq!(out.status.code(), Some(1), "{}", text(&out));
+    assert_eq!(
+        String::from_utf8_lossy(&out.stderr),
+        format!("poolgate: {}: asked about the pool \"redteam\", the server answered HTTP 502\n", broken.origin)
+    );
+    assert!(!sb.record_path().exists(), "the client must not start");
+}
+
+#[test]
+fn a_launch_with_a_pool_never_starts_on_the_computers_own_sign_in() {
+    let sb = Sandbox::new("pool-down");
+    for name in ["claude", "codex", "tool"] {
+        sb.stub(name);
+    }
+    let (a, b) = (closed_origin(), closed_origin());
+    let first = format!("{a}/d/{KEY}");
+    let out = sb.run(&[
+        "setup",
+        "--yes",
+        "--offline",
+        "--wrapper-only",
+        "--url",
+        &first,
+        "--add-address",
+        &b,
+        "--if-down",
+        "direct",
+    ]);
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out));
+    let files = sb.snapshot();
+    let mut pooled_run = sb.command(&["run", "--", "tool", "a"]);
+    pooled_run.env("POOLGATE_POOL", "redteam");
+    for cmd in [
+        sb.command(&["--pool", "redteam", "claude", "x"]),
+        sb.command(&["--pool", "redteam", "codex", "exec"]),
+        pooled_run,
+    ] {
+        let out = sb.output(cmd);
+        assert_eq!(out.status.code(), Some(1), "{}", text(&out));
+        let t = String::from_utf8_lossy(&out.stderr).into_owned();
+        assert!(
+            t.starts_with(&format!("poolgate: no poolgate server answered:\n  {a}: the server cannot be reached")),
+            "{t}"
+        );
+        assert!(t.contains(&format!("\n  {b}: the server cannot be reached")), "{t}");
+        assert!(
+            t.ends_with(
+                "\n`poolgate doctor` checks this computer's set-up; a launch with a pool never falls back to this \
+                 computer's own sign-in.\n"
+            ),
+            "{t}"
+        );
+        assert!(!sb.record_path().exists(), "the client must not start");
+        assert_eq!(sb.snapshot(), files, "no settings file for the vendor's own service either");
+    }
 }

@@ -76,11 +76,25 @@ The thresholds are `--auth-failures` and `--auth-lockout-secs`
 HTTP 404. The path after `/d/<key>/` is not one poolgate serves. poolgate serves only what
 Claude Code and the Codex CLI use: `/v1/messages`, `/v1/messages/count_tokens`,
 `/backend-api/codex/responses`, `/backend-api/codex/responses/compact`,
-`/backend-api/codex/models` and `/api/hello`.
+`/backend-api/codex/models` and `/api/hello`. Between the key and that path, the only other thing
+poolgate accepts is one pool, `/pool/<name>/`, whose name has 1 to 32 characters of `a` to `z`,
+`0` to `9`, `-` and `_`.
 
 Fix: check the device URL. It ends with the key, with nothing after it, for example
 `http://192.168.1.10:8080/d/0123456789.<secret>`. The Codex CLI's base URL is that URL followed
-by `/backend-api/codex`.
+by `/backend-api/codex`. For a launch with a pool, use `poolgate --pool <name>`, which builds the
+address. A server older than poolgate 0.3.0 answers this to every path with a pool.
+
+### poolgate: this device key's route does not include the pool "<name>"
+
+HTTP 403. The request names a pool (`/d/<key>/pool/<name>/...`, as `poolgate --pool` writes it),
+and that pool is not in the key's route, or the name is misspelled. Nothing was sent to any
+account. This does not count toward the lockout.
+
+Fix: on the **Keys** screen, add the pool to the key's route (the edit button of its **Route**
+column), or start the client
+with a pool of its route. See
+[accounts-and-pools.md](accounts-and-pools.md#one-pool-for-one-launch).
 
 ### poolgate: too many requests in flight for this key
 
@@ -137,6 +151,10 @@ message goes on with `; Claude accounts are signed in in pools [<others>]: add o
 this device key's route`, accounts exist but in pools the key does not use: add one of those
 pools to the key's **Route**, or give the account one of the route's pools.
 
+For a launch with a pool (`poolgate --pool <name>`), the message names that pool alone and never
+goes on with other pools: sign in an account of that pool, or give the pool to a signed-in
+account. The launch check does not catch this case, since it looks at the route only.
+
 ### poolgate: every account of pools [<pools>] is out of quota; the first one is back at <time>
 
 HTTP 429 with `Retry-After`. Every account of the route hit a usage limit of its subscription,
@@ -145,7 +163,9 @@ carries the `anthropic-ratelimit-unified-*` headers it reads to show when the li
 shorter form, without a time, means no account said when it is back.
 
 Fix: wait, add an account to the route, or let the key use a paid account
-([accounts-and-pools.md](accounts-and-pools.md#paid-accounts)).
+([accounts-and-pools.md](accounts-and-pools.md#paid-accounts)). For a launch with a pool
+(`poolgate --pool <name>`), `<pools>` is that pool alone, and no account outside it is tried:
+wait, add an account to that pool, or start the client without `--pool`.
 
 ### poolgate: daily spend limit reached (account)
 
@@ -275,6 +295,10 @@ of the same server, for example its VPN address `http://100.64.0.5:8080`. With
 `poolgate setup --if-down direct`, the launchers start the client on the laptop's own sign-in
 when no server answers ([clients.md](clients.md#when-no-server-answers)).
 
+For a launch with a pool, the hint ends with `a launch with a pool never falls back to this
+computer's own sign-in.`, whatever `--if-down` says. Start the server or join its network, or
+start the client without `--pool`.
+
 ### poolgate: no poolgate server answered (<addresses>); Claude Code starts on this computer's own sign-in
 
 With `--if-down direct`: no address answered, and Claude Code (or the Codex CLI, or the command
@@ -298,6 +322,52 @@ such an answer. Fix: as for `this device key is not accepted from this address` 
 Not an error: the first address did not answer and another one did. The launchers try the
 address that answered last first, next time.
 
+### poolgate: --pool goes with claude, codex and run
+
+`--pool` was given before another command, such as `poolgate --pool redteam doctor`. Only the
+launchers take it. Remove it from that command.
+
+### poolgate: --pool must name a pool of 1 to 32 characters: a to z, 0 to 9, - and _
+
+The name given with `--pool` breaks the rule of pool names. The message names `POOLGATE_POOL`
+in place of `--pool` when the name came from that variable. Nothing was contacted. Fix the name, or
+unset `POOLGATE_POOL` (an empty value counts as unset). Pool names are lowercase: `redteam`, not
+`RedTeam`.
+
+### poolgate: <address>: this device key's route does not include the pool "<name>"; add the pool to this key's route ...
+
+Full text ends with `add the pool to this key's route on the Keys screen of the poolgate web UI,
+with the edit button of the Route column`. The server answered that the key's route does not hold the pool, or the name is
+misspelled. The client was not started. Fix: on the **Keys** screen, add the pool to the key's
+route with the edit button of its **Route** column, or check the name on the **Pools** screen.
+
+### poolgate: <address>: this poolgate server does not serve a pool chosen at launch: it must be upgraded
+
+The server answered `poolgate: no such route` to the pool check: it runs a version older than
+poolgate 0.3.0. Upgrade the server ([operations.md](operations.md#upgrading)), or start the
+client without `--pool`.
+
+### poolgate: <address>: asked about the pool "<name>", the server answered without naming it: ...
+
+Full text ends with `nothing says this launch would be served by that pool alone`. The answer to
+the pool check was a poolgate hello that does not name the pool: what answered did not read the
+pool in the address. The client was not started, because its requests could then be served by
+the key's whole route. A reverse proxy that rewrites the path between this computer and the
+server is the usual cause: it must pass `/d/<key>/pool/<name>/...` on unchanged.
+
+### poolgate: <address>: asked about the pool "<name>", <answer>
+
+The address picked for the launch gave another answer to the pool check. `<answer>` has the same
+wording as in `no poolgate server answered` above: for example `the server answered HTTP 502`, or
+`the server refuses this key from here (HTTP 403): ...`. The client was not started. Fix the
+cause the answer names, then start again.
+
+### poolgate: this launch uses the pool "<name>" only
+
+Not an error: the launch was given `--pool` or `POOLGATE_POOL`, and every request of the client
+goes to the accounts of that pool alone
+([accounts-and-pools.md](accounts-and-pools.md#one-pool-for-one-launch)).
+
 ### poolgate: `claude` (Claude Code) was not found on PATH
 
 Claude Code is not installed, or not on `PATH`. Install it, then open a new terminal. The same
@@ -316,6 +386,9 @@ already hold `--settings`. The message says which case it is:
 - `... to this computer's first poolgate address, as setup wrote it, and this launch uses <the
   server or the computer's own sign-in> instead`: the first address did not answer. Remove
   `--settings` from the arguments, or set `env.ANTHROPIC_BASE_URL` in the settings file they name.
+  With `this launch uses the pool "<name>" of the poolgate server at <address> instead`, the
+  launch has a pool (`--pool` or `POOLGATE_POOL`), and its address is not the one setup wrote:
+  the same fixes apply, or start the client without a pool.
 - `... to another address`: remove `--settings` from the arguments, or `env.ANTHROPIC_BASE_URL`
   from that `settings.json`.
 - `... cannot be read with certainty`: the file does not read as JSON. Remove `--settings` from
